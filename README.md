@@ -2,6 +2,8 @@
 
 Responsive local images for Vampiric Web, using Blood 0.0.24. The CLI handles conversion at build time. Rendering typed HTML and the pure resize API need no filesystem or process access. The generated Linux worker uses filesystem and process grants for AVIF.
 
+Read the [usage guide](GUIDE.md) for a public photo, a responsive page and private uploads attached to records.
+
 ## Install
 
 Use [Vamp CLI 0.0.11](https://github.com/VampiricHQ/cli/releases/tag/v0.0.11) with Web 0.0.11. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
