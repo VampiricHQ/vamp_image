@@ -1,7 +1,6 @@
 Package {
     name: "vamp_image"
-    version: "0.0.6"
-    caps: []
-    test_caps: [.Fs, .Process]
+    version: "0.0.7"
+    caps: [.Fs, .Process]
     deps: [Dep { name: "image", source: .Blood }, Dep { name: "html", source: .Blood }]
 }

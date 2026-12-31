@@ -1,6 +1,6 @@
 # Vampiric Image
 
-Responsive local images for Vampiric Web, using Blood 0.0.24. The CLI handles conversion at build time. This package renders typed HTML and needs no filesystem or process grants.
+Responsive local images for Vampiric Web, using Blood 0.0.24. The CLI handles conversion at build time. Rendering typed HTML and the pure resize API need no filesystem or process access. The generated Linux worker uses filesystem and process grants for AVIF.
 
 ## Install
 
@@ -88,7 +88,7 @@ Run `vamp add s3` to use the generated S3Storage provider for uploads, downloads
 
 ### Upgrading a PNG-only app
 
-For any previous processor, drain pending jobs first. Review `vamp web update --dry-run`, then run `vamp web update` to upgrade Web and Server to 0.0.10. Pin `vamp_image` to `v0.0.6` and run `blood pkg lock`. Merge the editable starter with a fresh generated app. Use `vamp_web.variant_source` in the save helper, `vamp_image.resize_for_worker` with `std.sys.Process` in the worker and `vamp_web.image_type(bytes)` in the variant response. Rebuild the worker and redeploy it with the server. The pure `resize` API still supports JPEG, PNG and WebP without external tools. The legacy `resize_png` function accepts only PNG. Processor version 3 remains unchanged for existing formats. Existing originals need no migration.
+For any previous processor, drain pending jobs first. Review `vamp web update --dry-run`, then run `vamp web update` to upgrade Web and Server to 0.0.10. Pin `vamp_image` to `v0.0.7`, add `caps: [.Fs, .Process]` to its `Dep` declaration and run `blood pkg lock`. Merge the editable starter with a fresh generated app. Use `vamp_web.variant_source` in the save helper, `vamp_image.resize_for_worker` with `std.sys.Process` in the worker and `vamp_web.image_type(bytes)` in the variant response. Rebuild the worker and redeploy it with the server. The pure `resize` API still supports JPEG, PNG and WebP without external tools. The legacy `resize_png` function accepts only PNG. Processor version 3 remains unchanged for existing formats. Existing originals need no migration.
 
 ## Hemocortex and static publications
 
