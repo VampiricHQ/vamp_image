@@ -11,9 +11,11 @@ test "associate a published cover and gallery with a draft-only image" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, vamp_hemocortex.Open("storage/databases/development.hcx") } {
         let cover = media_fixture("moving.webp", "image/webp")?
         let portrait = media_fixture("rotated.jpg", "image/jpeg")?
+        let photo = media_fixture("photo.avif", "image/avif")?
         let draft = media_fixture("draft.png", "image/png")?
         assert sql"UPDATE posts SET cover_id = $cover, cover_alt = 'Sunrise' WHERE id = 1".exec()? == 1
         let _ = sql"INSERT INTO post_images (id, post_id, asset_id, position, alt) VALUES
-            (1, 1, $cover, 1, 'repeated'), (2, 1, $portrait, 2, 'Sky & snow'), (3, 2, $draft, 1, 'Private')".exec()?
+            (1, 1, $cover, 1, 'repeated'), (2, 1, $portrait, 2, 'Sky & snow'),
+            (3, 2, $draft, 1, 'Private'), (4, 1, $photo, 3, 'Autumn')".exec()?
     }
 }

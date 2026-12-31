@@ -1,0 +1,79 @@
+namespace vamp_image
+
+// The web process validates the primary item and dimensions. Independently
+// refuse sequences in the worker, including files passed to it directly.
+priv fn still_avif(bytes: [u8]) -> bool {
+    if bytes.len() < 16 || !std.bytes.eq(bytes[4..8], b"ftyp") { return false }
+    let at = 0u64
+    let avif = false
+    for _ in 0..1024u64 {
+        if bytes.len() - at < 8 { return false }
+        let tag = bytes[at + 4..at + 8]
+        let size = std.bytes.load_u32_be(bytes, at).to_u64()
+        let prefix = 8u64
+        if size == 1 {
+            if bytes.len() - at < 16 { return false }
+            size = std.bytes.load_u64_be(bytes, at + 8)
+            prefix = 16
+        } else if size == 0 { size = bytes.len() - at }
+        if size < prefix || size > bytes.len() - at || std.bytes.eq(tag, b"moov") { return false }
+        if at == 0 {
+            let brands = bytes[prefix..size]
+            if brands.len() < 8 || brands.len() > 4096 || brands.len() % 4 != 0 { return false }
+            for i in 0..brands.len() / 4 {
+                if i == 1 { continue }
+                let brand = brands[i * 4..i * 4 + 4]
+                if std.bytes.eq(brand, b"avis") { return false }
+                if std.bytes.eq(brand, b"avif") { avif = true }
+            }
+        } else if std.bytes.eq(tag, b"ftyp") { return false }
+        at += size
+        if at == bytes.len() { return avif }
+    }
+    false
+}
+
+// Fixed paths and a fresh private directory keep all user names out of the
+// codec interface. These children inherit the worker's resource limits.
+priv fn avif_codec(dir: str, encode: bool) needs { std.sys.Process } fails { std.sys.IoError, image.Error } {
+    let cmd = std.sys.command(if encode { "/usr/bin/avifenc" } else { "/usr/bin/avifdec" })
+    cmd.cwd = dir.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = 2_000_000_000
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    if encode {
+        cmd.args = ["-j", "1", "-s", "8", "-q", "60", "--qalpha", "100", "--ignore-exif", "--ignore-xmp", "--ignore-icc",
+            "scaled.png", "output.avif"]
+    } else {
+        cmd.args = ["-j", "1", "-d", "8", "--size-limit", "$PIXELS", "--ignore-icc", "--png-compress", "1",
+            "input.avif", "decoded.png"]
+    }
+    let report = std.sys.run_bytes(cmd, 16_384)?
+    if report.timed_out { fail std.sys.io(.TimedOut, cmd.program) }
+    if report.spawn is .Some { fail std.sys.io(.NotFound, cmd.program) }
+    if report.status != .Code(0) { fail image.Error.Malformed }
+}
+
+/// Run in the bounded Linux worker. Only AVIF uses the optional libavif tools.
+/// Codec I/O failures are retryable. Unsupported or corrupt images are terminal.
+pub fn resize_for_worker(bytes: [u8], name: str) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, image.Error } {
+    if bytes.len() > INPUT { fail image.Error.Unsupported }
+    if bytes.len() < 8 || !std.bytes.eq(bytes[4..8], b"ftyp") { return resize(bytes, name)? }
+    let side = preset_side(name)?
+    if !still_avif(bytes) { fail image.Error.Unsupported }
+    let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "avif")?
+    defer dir.close_quiet()
+    std.sys.Fs.write(dir.join("input.avif")?, bytes.to_vec())?
+    avif_codec(dir.path(), false)?
+    // libavif applies the primary item's crop, rotation and mirror when
+    // producing PNG. Never apply those transformations a second time.
+    let decoded = std.sys.Fs.read_regular_bounded_nofollow(dir.join("decoded.png")?, 10_485_760)?
+    let scaled = resize_still(decoded.view_of(), side, 1)?
+    std.sys.Fs.write(dir.join("scaled.png")?, scaled)?
+    avif_codec(dir.path(), true)?
+    let output = std.sys.Fs.read_regular_bounded_nofollow(dir.join("output.avif")?, OUTPUT)?
+    if !still_avif(output.view_of()) { fail image.Error.Malformed }
+    output.view_of().to_vec()
+}

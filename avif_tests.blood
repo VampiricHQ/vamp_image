@@ -1,0 +1,57 @@
+namespace vamp_image
+
+// libavif fixture. A 16 x 8 blue image with 50% alpha, irot=1 and imir=0.
+priv fn avif_sample() -> Vec<u8> {
+    std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d4131410000019c6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000002c696c6f630000000044000002000100000001000001d600000029000200000001000001c4000000120000004269696e660000000000020000001a696e6665020000000001000061763031436f6c6f72000000001a696e6665020000000002000061763031416c706861000000001a69726566000000000000000e6175786c000200010001000000d969707270000000af6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d0006800000000969726f740100000009696d6972000000000e706978690000000001080000000c6176314381001c0000000038617578430000000075726e3a6d7065673a6d706567423a636963703a73797374656d733a617578696c696172793a616c706861000000002269706d610000000000000002000106010283048586000206010788098586000000436d64617412000a05180cbfb0a832071640186140588012000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810") ?? []
+}
+
+test "AVIF worker refuses sequences, truncated boxes, other brands and movie tracks before decoding" {
+    let input = avif_sample()
+    assert still_avif(input)
+    assert !still_avif(input[0..input.len() - 1])
+    input[11] = 's'
+    assert !still_avif(input)
+    input[11] = 'f'
+    let movie = std.bytes.Writer.new()
+    movie.push_bytes(input)
+    movie.push_bytes(b"\0\0\0\x08moov")
+    assert !still_avif(movie.view_of())
+    assert !still_avif(b"\0\0\0\x10ftypheic\0\0\0\0")
+    assert !still_avif(b"\0\0\0\x01ftyp\xff\xff\xff\xff\xff\xff\xff\xff")
+}
+
+priv fn decoded_avif(bytes: [u8]) -> image.Image
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, image.Error } {
+    let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "read-avif")?
+    defer dir.close_quiet()
+    std.sys.Fs.write(dir.join("input.avif")?, bytes.to_vec())?
+    avif_codec(dir.path(), false)?
+    image.decode(std.sys.Fs.read(dir.join("decoded.png")?)?, .{})?
+}
+
+test "native AVIF worker preserves alpha, applies transforms once and fits both presets" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        if !std.sys.Fs.exists("/usr/bin/avifenc")? || !std.sys.Fs.exists("/usr/bin/avifdec")? {
+            std.r#test.skip("Install libavif tools for the native AVIF worker test")
+        }
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "test-avif")?
+        defer dir.close_quiet()
+        std.sys.Fs.write(dir.join("scaled.png")?, image.png_encode(sample(840, 420, 128))?)?
+        avif_codec(dir.path(), true)?
+        let large = std.sys.Fs.read(dir.join("output.avif")?)?
+        for (preset, width) in [("thumbnail", 128u32), ("preview", 512u32)] {
+            let thumb = decoded_avif(resize_for_worker(large, preset)?)?
+            assert thumb.w == width && thumb.h == width / 2
+            assert thumb.pixels[3] >= 125 && thumb.pixels[3] <= 130
+            let portrait = decoded_avif(resize_for_worker(avif_sample(), preset)?)?
+            assert portrait.w == 8 && portrait.h == 16
+            assert portrait.pixels[2] > 230 && portrait.pixels[3] >= 125 && portrait.pixels[3] <= 130
+        }
+        let broken = avif_sample()
+        broken[11] = 's'
+        let rejected: Option<Vec<u8>> = try resize_for_worker(broken, "preview")
+        assert rejected is .None
+        let invalid: Option<Vec<u8>> = try resize_for_worker(large, "other")
+        assert invalid is .None
+    }
+}

@@ -17,12 +17,20 @@ pub fn animated_webp(bytes: [u8]) -> bool {
         std.bytes.eq(bytes[8..16], b"WEBPVP8X") && (bytes[20] & 2) != 0
 }
 
-/// Bake orientation into each variant and retain the source format and animation.
+priv fn preset_side(name: str) -> u32 fails { image.Error } {
+    match name { "thumbnail" => 128, "preview" => 512, _ => fail .Unsupported }
+}
+
+/// Pure Blood path for JPEG, PNG and WebP. Use resize_for_worker to include AVIF.
 pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
-    let side: u32 = match name { "thumbnail" => 128, "preview" => 512, _ => fail .Unsupported }
+    let side = preset_side(name)?
     if bytes.len() > INPUT { fail .Unsupported }
     let direction = orientation(bytes)
     if animated_webp(bytes) { return resize_animation(bytes, side, direction, OUTPUT)? }
+    resize_still(bytes, side, direction)?
+}
+
+priv fn resize_still(bytes: [u8], side: u32, direction: u8) -> Vec<u8> fails { image.Error } {
     let caps = image.Caps { max_pixels: PIXELS, max_chunks: 1024 }
     let header = image.inspect(bytes, caps)?
     match header.format {
@@ -44,7 +52,7 @@ pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
         let h = source.h * side / largest
         image.resize_with_cap(source, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, PIXELS)?
     }
-    let upright = orient(pixels, direction)?
+    let upright = if direction == 1 { move pixels } else { orient(pixels, direction)? }
     let output = match header.format {
         .Png => image.png_encode(upright)?,
         .Jpeg => image.jpeg_encode(upright, 82)?,

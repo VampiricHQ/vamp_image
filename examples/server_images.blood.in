@@ -4,7 +4,7 @@ test "S3 stores originals and the isolated worker produces format-matched privat
     let endpoint = vamp_s3.Config { endpoint: "https://objects.example", bucket: "journal", signing_region: "us-east-1" }
     let keys = vamp_s3.Credentials { access_key: "EXAMPLEACCESS", secret_key: "examplefictionalnotrealkey" }
     for (name, mime) in [("test.jpg", "image/jpeg"), ("test.png", "image/png"), ("test.webp", "image/webp"),
-                         ("rotated.jpg", "image/jpeg"), ("moving.webp", "image/webp")] {
+                         ("rotated.jpg", "image/jpeg"), ("moving.webp", "image/webp"), ("photo.avif", "image/avif")] {
         provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
                   sql.sqlite.Memory, vamp_web.Events.Disabled, http.Client.Stub(.{}),
                   S3Storage(endpoint, keys), vamp_server.VariantAccess.Native("."), vamp_server.VariantProcessor.Native(".") } {
@@ -34,7 +34,7 @@ test "S3 stores originals and the isolated worker produces format-matched privat
                 let .Bytes { data } = calls[index].body.clone() else { fail std.NotFound {} }
                 let header = vamp_web.image_header(data) ?? fail std.NotFound {}
                 assert header.content_type == mime && vamp_image.orientation(data) == 1
-                if name == "rotated.jpg" {
+                if name == "rotated.jpg" || name == "photo.avif" {
                     assert header.width == edge / 2 && header.height == edge
                 } else if name == "moving.webp" {
                     assert header.animated && header.frames == 3

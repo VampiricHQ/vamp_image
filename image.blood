@@ -12,12 +12,13 @@ pub fn Image.new(source: str) -> Image { Image { source: source.clone() } }
 /// Feed entries from the active asset manifest only.
 pub fn Image.add(mut image: Image, logical: str, file: str) {
     let prefix = "vamp-image/${image.source}/"
-    if !logical.starts_with(prefix) || !logical.ends_with(".webp") || !file.starts_with("vamp-") || !file.ends_with(".webp") { return }
+    let suffix = if image.source.ends_with(".avif") { ".avif" } else { ".webp" }
+    if !logical.starts_with(prefix) || !logical.ends_with(suffix) || !file.starts_with("vamp-") || !file.ends_with(suffix) { return }
     for i in 0..file.len() {
         let b = file.byte(i)
         if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' { return }
     }
-    let parts = logical[prefix.len()..logical.len() - 5].clone().split("-")
+    let parts = logical[prefix.len()..logical.len() - suffix.len()].clone().split("-")
     if parts.len() != 2 { return }
     let width = std.num.parse_u32(parts[0]) ?? return
     let height = std.text.parse_u64(parts[1]) ?? return

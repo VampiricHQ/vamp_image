@@ -1,5 +1,16 @@
 namespace vamp_image
 
+test "AVIF sources render only matching AVIF responsive variants" {
+    let image = Image.new("gallery/dawn.avif")
+    image.add("vamp-image/gallery/dawn.avif/640-320.avif", "vamp-large.avif")
+    image.add("vamp-image/gallery/dawn.avif/320-160.avif", "vamp-small.avif")
+    image.add("vamp-image/gallery/dawn.avif/480-240.avif", "vamp-wrong.webp")
+    image.add("vamp-image/gallery/dawn.avif/800-400.webp", "vamp-wrong.avif")
+    let tag = image.render("Dawn") ?? fail std.NotFound {}
+    assert tag.as_str().contains("srcset=\"/assets/vamp-small.avif 320w, /assets/vamp-large.avif 640w\"")
+    assert tag.as_str().contains("width=\"640\" height=\"320\"")
+}
+
 test "responsive candidates are ordered, escaped and scoped to one original" {
     let image = Image.new("art/sky.png")
     assert image.render("") is .None
