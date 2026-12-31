@@ -7,6 +7,8 @@ pub struct Image {
     priv variants: Vec<Variant> = [],
 }
 
+pub fn Image.new(source: str) -> Image { Image { source: source.clone() } }
+
 /// Feed entries from the active asset manifest only.
 pub fn Image.add(mut image: Image, logical: str, file: str) {
     let prefix = "vamp-image/${image.source}/"

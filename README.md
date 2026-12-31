@@ -28,6 +28,6 @@ Use the published server bundle's `config.assets.manifest`. Source-only developm
 
 All supported files in the folder are public. Use trusted still images with lowercase .jpg, .jpeg, .png or .webp extensions and ordinary asset paths. Hidden entries are ignored and links refused. Keep originals out of the asset declaration. The CLI rotates according to EXIF, converts to sRGB, strips metadata and writes quality 80 WebP at 320, 640, 960, 1280 and 1920 pixels, stopping at the original width. Only frame zero is used. The build limits each source to 32 MiB and shares the Web bundle limits of 256 entries, 4 MiB per output and 16 MiB total. Use a WebP-capable browser.
 
-Each active logical name has the form `vamp-image/coast.jpg/640-427.webp`. Its file field holds the fingerprinted filename. To use the package without the starter, construct `vamp_image.Image { source: "coast.jpg" }`, call `image.add(item.logical, item.file)` for each active entry and use `image.render(alt, sizes, priority)`.
+Each active logical name has the form `vamp-image/coast.jpg/640-427.webp`. Its file field holds the fingerprinted filename. To use the package without the starter, construct `vamp_image.Image.new("coast.jpg")`, call `image.add(item.logical, item.file)` for each active entry and use `image.render(alt, sizes, priority)`.
 
 Run `blood check`, `blood lint` and `blood test` here. Build integration lives in [Vamp CLI](https://github.com/VampiricHQ/cli).

@@ -1,7 +1,7 @@
 namespace vamp_image
 
 test "responsive candidates are ordered, escaped and scoped to one original" {
-    let image = Image { source: "art/sky.png" }
+    let image = Image.new("art/sky.png")
     assert image.render("") is .None
     image.add("vamp-image/art/sky.png/960-480.webp", "vamp-large.webp")
     image.add("vamp-image/art/sky.png/320-160.webp", "vamp-small.webp")
