@@ -1,0 +1,41 @@
+namespace vamp_image
+
+priv struct Variant { width: u32, height: u64, file: str }
+
+pub struct Image {
+    pub source: str,
+    priv variants: Vec<Variant> = [],
+}
+
+/// Feed entries from the active asset manifest only.
+pub fn Image.add(mut image: Image, logical: str, file: str) {
+    let prefix = "vamp-image/${image.source}/"
+    if !logical.starts_with(prefix) || !logical.ends_with(".webp") || !file.starts_with("vamp-") || !file.ends_with(".webp") { return }
+    for i in 0..file.len() {
+        let b = file.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' { return }
+    }
+    let parts = logical[prefix.len()..logical.len() - 5].clone().split("-")
+    if parts.len() != 2 { return }
+    let width = std.num.parse_u32(parts[0]) ?? return
+    let height = std.text.parse_u64(parts[1]) ?? return
+    if width == 0 || height == 0 { return }
+    for item in image.variants { if item.width == width { return } }
+    image.variants.push(Variant { width, height, file: file.clone() })
+    image.variants.sort_by { a, b => a.width.cmp(b.width) }
+}
+
+pub fn Image.render(image: Image, alt: str, sizes: str = "100vw", priority: bool = false) -> Option<html.Html> {
+    if image.variants.is_empty() { return .None }
+    let best = image.variants[image.variants.len() - 1]
+    let url = html.Url.parse("/assets/${best.file}") ?? return .None
+    let candidates = html.Srcset.new()
+    for item in image.variants {
+        candidates = candidates.width(html.Url.parse("/assets/${item.file}") ?? return .None, item.width)
+    }
+    let loading = if priority { "eager" } else { "lazy" }
+    let fetch = if priority { "high" } else { "auto" }
+    .Some(html"""
+        <img src="$url" srcset="$candidates" sizes="$sizes" width="${best.width}" height="${best.height}" alt="$alt" loading="$loading" fetchpriority="$fetch" decoding="async">
+        """)
+}

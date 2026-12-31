@@ -1,0 +1,28 @@
+namespace vamp_image
+
+test "responsive candidates are ordered, escaped and scoped to one original" {
+    let image = Image { source: "art/sky.png" }
+    assert image.render("") is .None
+    image.add("vamp-image/art/sky.png/960-480.webp", "vamp-large.webp")
+    image.add("vamp-image/art/sky.png/320-160.webp", "vamp-small.webp")
+    image.add("vamp-image/sky.png/640-320.webp", "vamp-other.webp")
+    image.add("vamp-image/art/sky.png/640-320.webp", "bad,src.webp")
+    let tag = image.render("Sea & sky", "50vw") ?? fail std.NotFound {}
+    assert tag.as_str().contains("srcset=\"/assets/vamp-small.webp 320w, /assets/vamp-large.webp 960w\"")
+    assert tag.as_str().contains("width=\"960\" height=\"480\"")
+    assert tag.as_str().contains("Sea &amp; sky") && tag.as_str().contains("loading=\"lazy\"")
+    let hero = image.render("", "100vw", true) ?? fail std.NotFound {}
+    assert hero.as_str().contains("fetchpriority=\"high\"")
+}
+
+test "empty, duplicate and invalid dimensions cannot add extra candidates" {
+    let image = Image { source: "lake.jpg" }
+    for size in ["0-20", "20-0", "large", "320-a", "4-5-6"] {
+        image.add("vamp-image/lake.jpg/$size.webp", "vamp-bad.webp")
+    }
+    assert image.render("") is .None
+    image.add("vamp-image/lake.jpg/80-40.webp", "vamp-first.webp")
+    image.add("vamp-image/lake.jpg/80-40.webp", "vamp-second.webp")
+    let tag = image.render("", "50vw\" hidden=\"yes") ?? fail std.NotFound {}
+    assert !tag.as_str().contains("second") && !tag.as_str().contains(" hidden=\"yes")
+}
