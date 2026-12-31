@@ -26,3 +26,11 @@ test "empty, duplicate and invalid dimensions cannot add extra candidates" {
     let tag = image.render("", "50vw\" hidden=\"yes") ?? fail std.NotFound {}
     assert !tag.as_str().contains("second") && !tag.as_str().contains(" hidden=\"yes")
 }
+
+test "private images use actual portrait widths and never expose bucket keys" {
+    let tag = attachment(7, 400, 800, "Portrait") ?? fail std.NotFound {}
+    assert tag.as_str().contains("/attachments/7/variants/thumbnail 64w, /attachments/7/variants/preview 256w")
+    let tiny = attachment(1, 32, 24, "") ?? fail std.NotFound {}
+    assert !tiny.as_str().contains("thumbnail") && tiny.as_str().contains("preview 32w")
+    assert attachment(0, 32, 24, "") is .None
+}

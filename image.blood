@@ -41,3 +41,25 @@ pub fn Image.render(image: Image, alt: str, sizes: str = "100vw", priority: bool
         <img src="$url" srcset="$candidates" sizes="$sizes" width="${best.width}" height="${best.height}" alt="$alt" loading="$loading" fetchpriority="$fetch" decoding="async">
         """)
 }
+
+/// A named attachment on an authorized record. The application owns slot names.
+pub struct Field { pub slot: str, pub many: bool = false }
+
+/// Use only after both variants are ready. Dimensions come from the original PNG header.
+pub fn attachment(id: i64, width: u32, height: u32, alt: str, sizes: str = "100vw") -> Option<html.Html> {
+    if id <= 0 || width == 0 || height == 0 || width.to_u64() * height.to_u64() > 1_048_576 { return .None }
+    let base = "/attachments/$id/variants"
+    let preview = html.Url.parse_local("$base/preview") ?? return .None
+    let thumb = html.Url.parse_local("$base/thumbnail") ?? return .None
+    let edge = if width > height { width } else { height }
+    let small = if edge <= 128 { width } else { width * 128 / edge }
+    let large = if edge <= 512 { width } else { width * 512 / edge }
+    let first = if small == 0 { 1u32 } else { small }
+    let last = if large == 0 { 1u32 } else { large }
+    let candidates = html.Srcset.new()
+    if first < last { candidates = candidates.width(thumb, first) }
+    candidates = candidates.width(preview, last)
+    .Some(html"""
+        <img src="$preview" srcset="$candidates" sizes="$sizes" width="$width" height="$height" alt="$alt" loading="lazy" decoding="async">
+        """)
+}
