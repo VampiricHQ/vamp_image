@@ -1,0 +1,176 @@
+namespace vamp_image
+
+@derive(Copy)
+priv struct MovieRect { x: u32, y: u32, w: u32, h: u32 }
+
+priv fn movie_u24(bytes: [u8], at: u64) -> u32 {
+    std.bytes.load_u16_le(bytes, at).to_u32() | (bytes[at + 2].to_u32() << 16)
+}
+
+priv fn write_u24(mut writer: std.bytes.Writer, value: u32) {
+    writer.push_u16_le((value & 65535).to_u16())
+    writer.push_u8((value >> 16).to_u8())
+}
+
+priv fn movie_chunk(bytes: [u8], at: u64, mut budget: u64) -> (str, u64, u64) fails { image.Error } {
+    if budget == 0 || at + 8 > bytes.len() { fail .Malformed }
+    budget -= 1
+    let kind = std.bytes.to_str(bytes[at..at + 4]) ?? fail image.Error.Malformed
+    let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+    let end = at + 8 + size
+    let padded = end + (size & 1)
+    if padded > bytes.len() || (padded > end && bytes[end] != 0) { fail .Malformed }
+    (kind, end, padded)
+}
+
+priv fn movie_header(mut out: std.bytes.Writer, w: u32, h: u32, flags: u8) {
+    out.push_bytes(b"RIFF\0\0\0\0WEBPVP8X")
+    out.push_u32_le(10)
+    out.push_u32_le(flags.to_u32())
+    write_u24(mut out, w - 1)
+    write_u24(mut out, h - 1)
+}
+
+// Rewrap the frame's compressed chunks as one still, never asking the decoder to
+// interpret an animation as its first frame. ALPH + VP8 needs an extended header.
+priv fn movie_decode(chunks: [u8], rect: MovieRect, mut budget: u64) -> image.Image fails { image.Error } {
+    let at = 0u64
+    let alpha = false
+    let end = 0u64
+    while at < chunks.len() {
+        let (tag, stop, next) = movie_chunk(chunks, at, mut budget)?
+        if tag == "ALPH" {
+            if at != 0 || stop <= at + 8 { fail .Malformed }
+            alpha = true
+        } else if tag == "VP8 " || tag == "VP8L" {
+            if end != 0 || (alpha && tag == "VP8L") { fail .Malformed }
+            end = next
+        } else if end == 0 || tag == "VP8X" || tag == "ANIM" || tag == "ANMF" { fail .Malformed }
+        at = next
+    }
+    if end == 0 { fail .Malformed }
+    let file = std.bytes.Writer.with_capacity(end + 30)
+    if alpha { movie_header(mut file, rect.w, rect.h, 16) }
+    else { file.push_bytes(b"RIFF\0\0\0\0WEBP") }
+    file.push_bytes(chunks[0..end])
+    let size = file.len() - 8
+    file.put_u32_le(4, size.to_u32())
+    let caps = image.Caps { max_pixels: rect.w.to_u64() * rect.h.to_u64(), max_chunks: 3 }
+    let frame = image.decode(file.view_of(), caps)?
+    if frame.w != rect.w || frame.h != rect.h { fail .Malformed }
+    frame
+}
+
+// Like libwebp, initialize and dispose to transparent black. The ANIM background
+// is a hint for the viewer and is preserved without baking it into the pixels.
+priv fn movie_clear(mut canvas: image.Image, rect: MovieRect) {
+    let stride = rect.w.to_u64() * 4
+    for y in rect.y..rect.y + rect.h {
+        let at = (y.to_u64() * canvas.w.to_u64() + rect.x.to_u64()) * 4
+        for i in at..at + stride { canvas.pixels[i] = 0 }
+    }
+}
+
+// Straight-alpha source-over. Keep the numerator scaled by 255 until rounding.
+priv fn movie_paint(mut canvas: image.Image, rect: MovieRect, frame: image.Image, blend: bool) {
+    let row = rect.w.to_u64() * 4
+    for y in 0..rect.h.to_u64() {
+        let dst = ((y + rect.y.to_u64()) * canvas.w.to_u64() + rect.x.to_u64()) * 4
+        let src = y * row
+        if !blend {
+            canvas.pixels.copy_from_slice(dst, frame.pixels, src, row)
+            continue
+        }
+        for _ in 0..rect.w {
+            let alpha = frame.pixels[src + 3].to_u32()
+            if alpha == 255 || canvas.pixels[dst + 3] == 0 {
+                canvas.pixels.copy_from_slice(dst, frame.pixels, src, 4)
+            } else if alpha != 0 {
+                let fg = alpha * 255
+                let bg = canvas.pixels[dst + 3].to_u32() * (255 - alpha)
+                let sum = fg + bg
+                for i in 0..3u64 {
+                    let value = frame.pixels[src + i].to_u32() * fg + canvas.pixels[dst + i].to_u32() * bg
+                    canvas.pixels[dst + i] = ((value + sum / 2) / sum).to_u8()
+                }
+                canvas.pixels[dst + 3] = ((sum + 127) / 255).to_u8()
+            }
+            src += 4
+            dst += 4
+        }
+    }
+}
+
+priv fn movie_frame(mut out: std.bytes.Writer, canvas: image.Image, width: u32, height: u32,
+                    direction: u8, duration: u32, limit: u64) fails { image.Error } {
+    let scaled = image.resize_with_cap(canvas, width, height, PIXELS)?
+    let displayed = if direction == 1 { move scaled } else { orient(scaled, direction)? }
+    let encoded = image.webp_encode(displayed)?
+    if out.len() + 24 + encoded.len() - 12 > limit { fail .Unsupported }
+    // The Blood encoder writes one VP8L chunk. Bit 28 in the VP8L header marks alpha.
+    if (encoded[24] & 16) != 0 { out.put_u8(20, 0x12) }
+    out.push_bytes(b"ANMF")
+    out.push_u32_le((encoded.len() + 4).to_u32())
+    out.push_bytes(b"\0\0\0\0\0\0")
+    write_u24(mut out, displayed.w - 1)
+    write_u24(mut out, displayed.h - 1)
+    write_u24(mut out, duration)
+    out.push_u8(2) // Replace the whole canvas. The original disposal is already composited.
+    out.push_bytes(encoded[12..encoded.len()])
+}
+
+/// Decode and composite one rectangle at a time. Only the canvas and current frame
+/// stay live while encoding independent full-canvas frames with original timings.
+pub fn resize_animation(bytes: [u8], side: u32, direction: u8, output_limit: u64 = OUTPUT)
+    -> Vec<u8> fails { image.Error } {
+    if bytes.len() > INPUT || output_limit > INPUT || side == 0 || side.to_u64() > PIXELS { fail .Unsupported }
+    if direction < 1 || direction > 8 { fail .Unsupported }
+    if bytes.len() < 44 || !std.bytes.eq(bytes[0..4], b"RIFF") || !std.bytes.eq(bytes[8..16], b"WEBPVP8X")
+        || std.bytes.load_u32_le(bytes, 4).to_u64() != bytes.len() - 8 || std.bytes.load_u32_le(bytes, 16) != 10
+        || (std.bytes.load_u32_le(bytes, 20) & 0xffffffc3) != 2 { fail .Malformed }
+    let w = movie_u24(bytes, 24) + 1
+    let h = movie_u24(bytes, 27) + 1
+    let pixels = w.to_u64() * h.to_u64()
+    if pixels > PIXELS { fail .PixelLimit { w, h } }
+    let canvas = image.Image { w, h, pixels: [] }
+    canvas.pixels.resize_u8(pixels * 4, 0)
+    let out = std.bytes.Writer.new()
+    let longest = if w > h { w } else { h }
+    let target = if longest > side { side } else { longest }
+    let dx = (w.to_u64() * target.to_u64() / longest.to_u64()).to_u32()
+    let dy = (h.to_u64() * target.to_u64() / longest.to_u64()).to_u32()
+    let width = if dx == 0 { 1u32 } else { dx }
+    let height = if dy == 0 { 1u32 } else { dy }
+    if direction >= 5 { movie_header(mut out, height, width, 2) }
+    else { movie_header(mut out, width, height, 2) }
+    let frames = 0u64
+    let has_anim = false
+    let at = 30u64
+    let budget = 1023u64
+    while at < bytes.len() {
+        let (kind, end, next) = movie_chunk(bytes, at, mut budget)?
+        let start = at + 8
+        if kind == "ANIM" {
+            if has_anim || end != start + 6 { fail .Malformed }
+            has_anim = true
+            out.push_bytes(bytes[at..end])
+        } else if kind == "ANMF" {
+            if !has_anim || start + 16 >= end || (bytes[start + 15] & 0xfc) != 0 { fail .Malformed }
+            frames += 1
+            if frames > 64 || frames * pixels > 16_777_216 { fail .Unsupported }
+            let rect = MovieRect { x: movie_u24(bytes, start) * 2, y: movie_u24(bytes, start + 3) * 2,
+                w: movie_u24(bytes, start + 6) + 1, h: movie_u24(bytes, start + 9) + 1 }
+            if rect.x + rect.w > w || rect.y + rect.h > h { fail .Malformed }
+            let frame = movie_decode(bytes[start + 16..end], rect, mut budget)?
+            let flags = bytes[start + 15]
+            movie_paint(mut canvas, rect, frame, (flags & 2) == 0)
+            movie_frame(mut out, canvas, width, height, direction, movie_u24(bytes, start + 12), output_limit)?
+            if (flags & 1) != 0 { movie_clear(mut canvas, rect) }
+        } else if kind == "VP8 " || kind == "VP8L" || kind == "VP8X" || kind == "ALPH" { fail .Malformed }
+        at = next
+    }
+    if frames == 0 { fail .Malformed }
+    let size = out.len() - 8
+    out.put_u32_le(4, size.to_u32())
+    out.into_vec()
+}

@@ -11,10 +11,18 @@ pub fn resize_png(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
     resize(bytes, name)?
 }
 
-/// Decode and re-encode a still image in its original format, even when it already fits.
+/// Recognize the WebP animation feature before calling a still-image decoder.
+pub fn animated_webp(bytes: [u8]) -> bool {
+    bytes.len() >= 30 && std.bytes.eq(bytes[0..4], b"RIFF") &&
+        std.bytes.eq(bytes[8..16], b"WEBPVP8X") && (bytes[20] & 2) != 0
+}
+
+/// Bake orientation into each variant and retain the source format and animation.
 pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
     let side: u32 = match name { "thumbnail" => 128, "preview" => 512, _ => fail .Unsupported }
     if bytes.len() > INPUT { fail .Unsupported }
+    let direction = orientation(bytes)
+    if animated_webp(bytes) { return resize_animation(bytes, side, direction, OUTPUT)? }
     let caps = image.Caps { max_pixels: PIXELS, max_chunks: 1024 }
     let header = image.inspect(bytes, caps)?
     match header.format {
@@ -24,8 +32,6 @@ pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
         },
         .Webp => {
             if std.bytes.load_u32_le(bytes, 4).to_u64() != bytes.len() - 8 { fail .Malformed }
-            // The decoder would silently return the first frame of animated VP8X.
-            if std.bytes.eq(bytes[12..16], b"VP8X") && (bytes[20] & 2) != 0 { fail .Unsupported }
         },
         _ => fail .Unsupported,
     }
@@ -38,10 +44,11 @@ pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
         let h = source.h * side / largest
         image.resize_with_cap(source, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, PIXELS)?
     }
+    let upright = orient(pixels, direction)?
     let output = match header.format {
-        .Png => image.png_encode(pixels)?,
-        .Jpeg => image.jpeg_encode(pixels, 82)?,
-        .Webp => image.webp_encode(pixels)?,
+        .Png => image.png_encode(upright)?,
+        .Jpeg => image.jpeg_encode(upright, 82)?,
+        .Webp => image.webp_encode(upright)?,
         _ => fail .Unsupported,
     }
     if output.len() > OUTPUT { fail .Unsupported }

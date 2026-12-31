@@ -86,5 +86,8 @@ test "animated WebP cannot be silently reduced to its first frame" {
     file.put_u32_le(4, size.to_u32())
     let animation = file.into_vec()
     assert image.inspect(animation, .{})?.format == .Webp
-    assert (try resize(animation, "preview")) is .Err(.Unsupported)
+    let output = resize(animation, "preview")?
+    assert animated_webp(output) && std.bytes.eq(output[44..48], b"ANMF")
+    assert !animated_webp(still)
+    assert (try resize(animation[0..animation.len() - 1], "preview")) is .Err(_)
 }

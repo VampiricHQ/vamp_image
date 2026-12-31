@@ -1,17 +1,17 @@
 namespace journalpics
 
-priv fn media_fixture(name: str) -> str needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
-    let bytes = std.sys.Fs.read("tmp/$name.png")?
+priv fn media_fixture(name: str, mime: str) -> str needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let bytes = std.sys.Fs.read("tmp/$name")?
     let id = std.enc.hex_str(std.crypto.sha256(bytes))
-    let _ = sql"INSERT INTO studio_assets (id, name, mime, bytes) VALUES ($id, $name, 'image/png', $bytes)".exec()?
+    let _ = sql"INSERT INTO studio_assets (id, name, mime, bytes) VALUES ($id, $name, $mime, $bytes)".exec()?
     id
 }
 
 test "associate a published cover and gallery with a draft-only image" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, vamp_hemocortex.Open("tmp/development.hcx") } {
-        let cover = media_fixture("cover")?
-        let portrait = media_fixture("portrait")?
-        let draft = media_fixture("draft")?
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, vamp_hemocortex.Open("storage/databases/development.hcx") } {
+        let cover = media_fixture("moving.webp", "image/webp")?
+        let portrait = media_fixture("rotated.jpg", "image/jpeg")?
+        let draft = media_fixture("draft.png", "image/png")?
         assert sql"UPDATE posts SET cover_id = $cover, cover_alt = 'Sunrise' WHERE id = 1".exec()? == 1
         let _ = sql"INSERT INTO post_images (id, post_id, asset_id, position, alt) VALUES
             (1, 1, $cover, 1, 'repeated'), (2, 1, $portrait, 2, 'Sky & snow'), (3, 2, $draft, 1, 'Private')".exec()?

@@ -3,16 +3,17 @@ namespace portraits
 test "S3 stores originals and the isolated worker produces format-matched private variants" {
     let endpoint = vamp_s3.Config { endpoint: "https://objects.example", bucket: "journal", signing_region: "us-east-1" }
     let keys = vamp_s3.Credentials { access_key: "EXAMPLEACCESS", secret_key: "examplefictionalnotrealkey" }
-    for (ext, mime) in [("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp")] {
+    for (name, mime) in [("test.jpg", "image/jpeg"), ("test.png", "image/png"), ("test.webp", "image/webp"),
+                         ("rotated.jpg", "image/jpeg"), ("moving.webp", "image/webp")] {
         provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
                   sql.sqlite.Memory, vamp_web.Events.Disabled, http.Client.Stub(.{}),
                   S3Storage(endpoint, keys), vamp_server.VariantAccess.Native("."), vamp_server.VariantProcessor.Native(".") } {
             let _ = sql.migrate(migrations())?
-            let bytes = std.sys.Fs.read("tmp/test.$ext")?
+            let bytes = std.sys.Fs.read("tmp/$name")?
             http.ClientStubCtrl.on_bytes(.Put, .Any, 200, [])
             http.ClientStubCtrl.on_bytes(.Get, .Any, 200, bytes.clone())
             http.ClientStubCtrl.on_bytes(.Delete, .Any, 204, [])
-            let file = vamp_web.Upload { filename: "photo.$ext", content_type: "application/octet-stream", bytes: bytes.clone() }
+            let file = vamp_web.Upload { filename: name.clone(), content_type: "application/octet-stream", bytes: bytes.clone() }
             let refused: Option<i64> = try save_image(.{ slot: "avatar" }, 7, file, job_now())
             assert refused is .None
             assert http.ClientStubCtrl.request_count() == 0
@@ -28,10 +29,20 @@ test "S3 stores originals and the isolated worker produces format-matched privat
             assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
             let calls = http.ClientStubCtrl.requests()
             assert calls.len() == 7 && calls[0].body == .Bytes { data: bytes.clone() }
-            for (index, width) in [(3u64, 128u64), (6u64, 512u64)] {
+            let tag = attachment_image(id, bytes, "Sample") ?? fail std.NotFound {}
+            for (index, edge) in [(3u64, 128u64), (6u64, 512u64)] {
                 let .Bytes { data } = calls[index].body.clone() else { fail std.NotFound {} }
                 let header = vamp_web.image_header(data) ?? fail std.NotFound {}
-                assert header.content_type == mime && header.width == width && header.height == width / 2
+                assert header.content_type == mime && vamp_image.orientation(data) == 1
+                if name == "rotated.jpg" {
+                    assert header.width == edge / 2 && header.height == edge
+                } else if name == "moving.webp" {
+                    assert header.animated && header.frames == 3
+                    assert header.width == (if edge == 512 { 480u64 } else { edge }) && header.height * 2 == header.width
+                } else {
+                    assert header.width == edge && header.height == edge / 2
+                }
+                assert tag.as_str().contains(" ${header.width}w")
                 let response = render_variant(.Ready(data.clone()))
                 assert response.status == 200 && response.header("Content-Type") == .Some(mime.clone())
                 assert response.header("Cache-Control") == .Some("private, no-store")

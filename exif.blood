@@ -1,0 +1,120 @@
+namespace vamp_image
+
+/// Read the primary image's orientation. Missing or malformed metadata means identity.
+pub fn orientation(bytes: [u8]) -> u8 {
+    if bytes.len() < 8 || bytes.len() > INPUT { return 1 }
+    if bytes[0] == 0xff && bytes[1] == 0xd8 { return jpeg_orientation(bytes) }
+    if std.bytes.eq(bytes[0..8], b"\x89PNG\r\n\x1a\n") { return png_orientation(bytes) }
+    if bytes.len() >= 12 && std.bytes.eq(bytes[0..4], b"RIFF") &&
+        std.bytes.eq(bytes[8..12], b"WEBP") && std.bytes.load_u32_le(bytes, 4).to_u64() == bytes.len() - 8 {
+        return webp_orientation(bytes)
+    }
+    1
+}
+
+priv fn jpeg_orientation(bytes: [u8]) -> u8 {
+    let at = 2u64
+    for _ in 0..1024u64 {
+        if at >= bytes.len() || bytes[at] != 0xff { break }
+        while at < bytes.len() && bytes[at] == 0xff { at += 1 }
+        if at + 3 > bytes.len() { break }
+        let marker = bytes[at]
+        // Do not search entropy-coded scan data or another frame for an APP1.
+        if marker == 0 || (marker >= 0xd0 && marker <= 0xda) { break }
+        at += 1
+        let length = std.bytes.load_u16_be(bytes, at).to_u64()
+        if length < 2 || at + length > bytes.len() { break }
+        if marker == 0xe1 && length >= 8 && std.bytes.eq(bytes[at + 2..at + 8], b"Exif\0\0") {
+            return tiff_orientation(bytes[at + 8..at + length])
+        }
+        at += length
+    }
+    1
+}
+
+priv fn webp_orientation(bytes: [u8]) -> u8 {
+    let at = 12u64
+    for _ in 0..1024u64 {
+        if at + 8 > bytes.len() { break }
+        let length = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let end = at + 8 + length
+        if end + length % 2 > bytes.len() { break }
+        if std.bytes.eq(bytes[at..at + 4], b"EXIF") {
+            let start = at + 8
+            if length >= 6 && std.bytes.eq(bytes[start..start + 6], b"Exif\0\0") { start += 6 }
+            return tiff_orientation(bytes[start..end])
+        }
+        at = end + length % 2
+    }
+    1
+}
+
+priv fn png_orientation(bytes: [u8]) -> u8 {
+    let at = 8u64
+    for _ in 0..1024u64 {
+        if at + 12 > bytes.len() { break }
+        let end = at + 8 + std.bytes.load_u32_be(bytes, at).to_u64()
+        if end + 4 > bytes.len() || std.bytes.eq(bytes[at + 4..at + 8], b"IEND") { break }
+        if std.bytes.eq(bytes[at + 4..at + 8], b"eXIf") {
+            if std.hash.crc32(bytes[at + 4..end]) != std.bytes.load_u32_be(bytes, end) { break }
+            return tiff_orientation(bytes[at + 8..end])
+        }
+        at = end + 4
+    }
+    1
+}
+
+priv fn exif_short(data: [u8], at: u64, little: bool) -> u16 {
+    if little { std.bytes.load_u16_le(data, at) } else { std.bytes.load_u16_be(data, at) }
+}
+
+priv fn exif_long(data: [u8], at: u64, little: bool) -> u32 {
+    if little { std.bytes.load_u32_le(data, at) } else { std.bytes.load_u32_be(data, at) }
+}
+
+// Only IFD0 determines the main raster. Do not follow thumbnail or subdirectory pointers.
+priv fn tiff_orientation(data: [u8]) -> u8 {
+    if data.len() < 8 { return 1 }
+    let little = std.bytes.eq(data[0..4], b"II\x2a\0")
+    if !little && !std.bytes.eq(data[0..4], b"MM\0\x2a") { return 1 }
+    let start = exif_long(data, 4, little).to_u64()
+    if start < 8 || start + 2 > data.len() { return 1 }
+    let count = exif_short(data, start, little).to_u64()
+    if count > 1024 || start + 2 + count * 12 + 4 > data.len() { return 1 }
+    for i in 0..count {
+        let at = start + 2 + i * 12
+        if exif_short(data, at, little) != 0x0112 { continue }
+        if exif_short(data, at + 2, little) != 3 || exif_long(data, at + 4, little) != 1 { return 1 }
+        let value = exif_short(data, at + 8, little)
+        if value >= 1 && value <= 8 { return value.to_u8() }
+        break
+    }
+    1
+}
+
+/// Copy complete RGBA pixels in display order. Values 5 through 8 exchange the axes.
+pub fn orient(source: image.Image, direction: u8) -> image.Image fails { image.Error } {
+    let size = image.source_bytes(source, PIXELS)?
+    if direction < 1 || direction > 8 { fail .Unsupported }
+    if direction == 1 { return source.clone() }
+    let width = source.w.to_u64()
+    let height = source.h.to_u64()
+    let w = if direction >= 5 { height } else { width }
+    let h = if direction >= 5 { width } else { height }
+    let out = std.bytes.Writer.with_capacity(size)
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = match direction {
+                2 => (width - 1 - x, y),
+                3 => (width - 1 - x, height - 1 - y),
+                4 => (x, height - 1 - y),
+                5 => (y, x),
+                6 => (y, height - 1 - x),
+                7 => (width - 1 - y, height - 1 - x),
+                _ => (width - 1 - y, x),
+            }
+            out.push_u32_le(std.bytes.load_u32_le(source.pixels, (sy * width + sx) * 4))
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out.into_vec() }
+}

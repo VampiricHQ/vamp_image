@@ -1,0 +1,134 @@
+namespace vamp_image
+
+// Three different pixels across and two down. Preserve every color and alpha byte.
+priv fn exif_grid(order: [u8], w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for v in order {
+        pixels.push(v)
+        pixels.push(v + 10)
+        pixels.push(v + 20)
+        pixels.push(v + 30)
+    }
+    image.Image { w, h, pixels }
+}
+
+test "EXIF maps all eight orientations including transposed mirrors" {
+    let order: Vec<Vec<u8>> = [
+        [1, 2, 3, 4, 5, 6],
+        [3, 2, 1, 6, 5, 4],
+        [6, 5, 4, 3, 2, 1],
+        [4, 5, 6, 1, 2, 3],
+        [1, 4, 2, 5, 3, 6],
+        [4, 1, 5, 2, 6, 3],
+        [6, 3, 5, 2, 4, 1],
+        [3, 6, 2, 5, 1, 4],
+    ]
+    let source = exif_grid(order[0], 3, 2)
+    for i in 0..order.len() {
+        let result = orient(source, (i + 1).to_u8())?
+        assert result.w == (if i < 4 { 3u32 } else { 2u32 })
+        assert result.h == (if i < 4 { 2u32 } else { 3u32 })
+        assert result.pixels == exif_grid(order[i], result.w, result.h).pixels
+    }
+    assert (try orient(source, 0)) is .Err(.Unsupported)
+    assert (try orient(exif_grid([1], 3, 2), 6)) is .Err(.Malformed)
+}
+
+priv fn exif_jpeg(tiff: [u8]) -> Vec<u8> {
+    let encoded = std.bytes.Writer.new()
+    // First APP1 carries unrelated bytes. Only the next APP1 is EXIF.
+    encoded.push_bytes(b"\xff\xd8\xff\xe1\0\x05xmp\xff\xe1")
+    encoded.push_u16_be((tiff.len() + 8).to_u16())
+    encoded.push_bytes(b"Exif\0\0")
+    encoded.push_bytes(tiff)
+    encoded.into_vec()
+}
+
+test "read main TIFF directory in both byte orders and ignore malformed metadata" {
+    let little = std.enc.hex_decode_vec("49492a0008000000010012010300010000000600000000000000")?
+    let big = std.enc.hex_decode_vec("4d4d002a00000008000101120003000000010008000000000000")?
+    let jpeg = exif_jpeg(little)
+    assert orientation(jpeg) == 6
+    assert orientation(exif_jpeg(big)) == 8
+    for n in 0..jpeg.len() { assert orientation(jpeg[0..n]) == 1 }
+    for i in [0u64, 2, 7, 9, 10, 12, 14, 18, 19] {
+        let bad = little.clone()
+        bad[i] = 0xff
+        assert orientation(exif_jpeg(bad)) == 1
+    }
+    assert orientation(b"\xff\xd8\xff\xda\x00\x02Exif\0\0") == 1
+}
+
+test "WebP EXIF handles padded chunks and both TIFF prefixes" {
+    let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000700000000000000")?
+    for prefix in [false, true] {
+        let encoded = std.bytes.Writer.new()
+        encoded.push_bytes(b"RIFF")
+        let size = if prefix { 32u32 } else { 26u32 }
+        encoded.push_u32_le(22 + size)
+        encoded.push_bytes(b"WEBPtest\x01\0\0\0x\0EXIF")
+        encoded.push_u32_le(size)
+        if prefix { encoded.push_bytes(b"Exif\0\0") }
+        encoded.push_bytes(tiff)
+        let data = encoded.into_vec()
+        assert orientation(data) == 7
+        for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
+        data[16] = 0xff
+        assert orientation(data) == 1
+    }
+}
+
+test "PNG eXIf must have matching chunk CRC" {
+    let chunk = std.enc.hex_decode_vec("655849664d4d002a00000008000101120003000000010005000000000000")?
+    let encoded = std.bytes.Writer.new()
+    encoded.push_bytes(b"\x89PNG\r\n\x1a\n")
+    encoded.push_u32_be(26)
+    encoded.push_bytes(chunk)
+    encoded.push_u32_be(std.hash.crc32(chunk))
+    let data = encoded.into_vec()
+    assert orientation(data) == 5
+    for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
+    data[16] = 0xff
+    assert orientation(data) == 1
+}
+
+test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they already fit" {
+    let source = exif_grid([1, 2, 3, 4, 5, 6], 3, 2)
+    let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000600000000000000")?
+    let jpg = image.jpeg_encode(source, 90)?
+    let jpeg = std.bytes.Writer.new()
+    jpeg.push_bytes(exif_jpeg(tiff))
+    jpeg.push_bytes(jpg[2..jpg.len()])
+
+    let png = image.png_encode(source)?
+    let with_png = std.bytes.Writer.new()
+    with_png.push_bytes(png[0..33])
+    with_png.push_u32_be(tiff.len().to_u32())
+    with_png.push_bytes(b"eXIf")
+    with_png.push_bytes(tiff)
+    with_png.push_u32_be(std.hash.crc32_from(std.hash.crc32(b"eXIf"), tiff))
+    with_png.push_bytes(png[33..png.len()])
+
+    let webp = image.webp_encode(source)?
+    let extended = std.bytes.Writer.new()
+    extended.push_bytes(b"RIFF")
+    extended.push_u32_le((webp.len() - 8 + 18 + 8 + tiff.len()).to_u32())
+    extended.push_bytes(b"WEBPVP8X")
+    extended.push_u32_le(10)
+    extended.push_u32_le(0x18)
+    extended.push_bytes(b"\x02\0\0\x01\0\0")
+    extended.push_bytes(webp[12..webp.len()])
+    extended.push_bytes(b"EXIF")
+    extended.push_u32_le(tiff.len().to_u32())
+    extended.push_bytes(tiff)
+    for bytes in [jpeg.into_vec(), with_png.into_vec(), extended.into_vec()] {
+        assert orientation(bytes) == 6
+        let result = resize(bytes, "preview")?
+        assert orientation(result) == 1
+        let decoded = image.decode(result, .{})?
+        assert decoded.w == 2 && decoded.h == 3
+        if image.inspect(result, .{})?.format != .Jpeg {
+            assert decoded.pixels == exif_grid([4, 1, 5, 2, 6, 3], 2, 3).pixels
+        }
+    }
+}

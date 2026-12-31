@@ -1,0 +1,144 @@
+namespace vamp_image
+
+// 4 x 2 canvas, transparent black background and three loops.
+priv fn test_movie() -> std.bytes.Writer {
+    let w = std.bytes.Writer.new()
+    w.push_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8X")
+    w.push_u32_le(10)
+    w.push_u32_le(0x12)
+    w.push_bytes(b"\x03\x00\x00\x01\x00\x00ANIM")
+    w.push_u32_le(6)
+    w.push_u32_le(0)
+    w.push_u16_le(3)
+    w
+}
+
+priv fn test_frame(mut w: std.bytes.Writer, x: u8, color: [u8], delay: u8, flags: u8) fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0..4u64 { for channel in color { pixels.push(channel) } }
+    let still = image.webp_encode(image.Image { w: 2, h: 2, pixels })?
+    w.push_bytes(b"ANMF")
+    w.push_u32_le(16 + (still.len() - 12).to_u32())
+    w.push_u8(x)
+    w.push_bytes(b"\0\0\0\0\0\x01\0\0\x01\0\0")
+    w.push_u8(delay)
+    w.push_u16_le(0)
+    w.push_u8(flags)
+    w.push_bytes(still[12..still.len()])
+    let length = w.len() - 8
+    w.put_u32_le(4, length.to_u32())
+}
+
+// Output is encoded as independent, full-canvas lossless frames.
+priv fn movie_frames(data: [u8], delays: [u32]) -> Vec<image.Image> fails { image.Error } {
+    let frames: Vec<image.Image> = []
+    let at = 44u64
+    for delay in delays {
+        let duration = std.bytes.load_u32_le(data, at + 20) & 0xffffff
+        if !std.bytes.eq(data[at..at + 4], b"ANMF") || duration != delay || data[at + 23] != 2 { fail .Malformed }
+        let size = std.bytes.load_u32_le(data, at + 4)
+        let end = at + 8 + size.to_u64()
+        let still = std.bytes.Writer.new()
+        still.push_bytes(b"RIFF")
+        still.push_u32_le(size - 12)
+        still.push_bytes(b"WEBP")
+        still.push_bytes(data[at + 24..end])
+        frames.push(image.decode(still.view_of(), .{})?)
+        at = end
+    }
+    if at != data.len() { fail .Malformed }
+    frames
+}
+
+test "WebP subframes blend and dispose before resizing, preserving durations, alpha and loop count" {
+    let movie = test_movie()
+    add_test_frames(mut movie)?
+    let output = resize_animation(movie.view_of(), 128, 1)?
+    assert std.bytes.load_u16_le(output, 42) == 3
+    assert output[20] == 0x12
+    let frames = movie_frames(output, [15, 80, 60, 40])?
+    assert frames[0].w == 4 && frames[0].h == 2
+    assert frames[0].pixels[0..4].to_vec() == [255u8, 0, 0, 255]
+    assert frames[0].pixels[11] == 0
+    assert frames[1].pixels[0..4].to_vec() == [127u8, 0, 128, 255]
+    assert frames[2].pixels[3] == 0
+    assert frames[2].pixels[8..12].to_vec() == [0u8, 255, 0, 255]
+    assert frames[3].pixels[11] == 0
+    let rotated = resize_animation(movie.view_of(), 2, 6)?
+    let portrait = movie_frames(rotated, [15, 80, 60, 40])?
+    assert portrait[0].w == 1 && portrait[0].h == 2
+}
+
+priv fn add_test_frames(mut movie: std.bytes.Writer) fails { image.Error } {
+    test_frame(mut movie, 0, [255, 0, 0, 255], 15, 2)?
+    test_frame(mut movie, 0, [0, 0, 255, 128], 80, 1)?
+    test_frame(mut movie, 1, [0, 255, 0, 255], 60, 2)?
+    test_frame(mut movie, 1, [0, 0, 0, 0], 40, 2)?
+}
+
+test "WebP preserves the background hint, transparency, 24-bit durations and infinite loops" {
+    let movie = test_movie()
+    movie.put_u32_le(38, 0xff1e140a)
+    movie.put_u16_le(42, 0)
+    add_test_frames(mut movie)?
+    movie.put_u16_le(65, 0x0102)
+    let output = resize_animation(movie.view_of(), 4, 1)?
+    assert std.bytes.load_u32_le(output, 38) == 0xff1e140a
+    assert std.bytes.load_u16_le(output, 42) == 0
+    let frames = movie_frames(output, [0x01020f, 80, 60, 40])?
+    assert frames[0].pixels[11] == 0
+    assert frames[2].pixels[3] == 0
+}
+
+test "WebP resizes lossy VP8 frames with and without a separate ALPH chunk" {
+    // 8 x 6 red at 60% opacity followed by opaque blue, encoded with libwebp.
+    let lossy = std.enc.hex_decode_vec("52494646d600000057454250565038580a00000012000000070000050000414e494d06000000ffffffff0400414e4d465c00000000000000000007000005000078000002414c50480f0000000107d0cc88080004e17fdb4444ff4300565038202c0000009001009d012a0800060001402625a00274ba00039800fef4beef367b8ed1bffbf697fdf697fdf697fa840000414e4d4646000000000000000000070000050000dc000000565038202e0000009401009d012a0800060000002625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000")?
+    let output = resize_animation(lossy, 4, 1)?
+    assert std.bytes.load_u16_le(output, 42) == 4
+    let frames = movie_frames(output, [120, 220])?
+    assert frames[0].w == 4 && frames[0].h == 3
+    assert frames[0].pixels[3] == 153 && frames[1].pixels[3] == 255
+    assert frames[0].pixels[0] > frames[0].pixels[2] && frames[1].pixels[2] > frames[1].pixels[0]
+}
+
+test "server presets bake EXIF into every composited WebP frame exactly once" {
+    let movie = test_movie()
+    add_test_frames(mut movie)?
+    let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000600000000000000")?
+    movie.push_bytes(b"EXIF")
+    movie.push_u32_le(tiff.len().to_u32())
+    movie.push_bytes(tiff)
+    let size = movie.len() - 8
+    movie.put_u32_le(4, size.to_u32())
+    movie.put_u8(20, 0x1a)
+    for preset in ["thumbnail", "preview"] {
+        let output = resize(movie.view_of(), preset)?
+        assert animated_webp(output) && orientation(output) == 1
+        assert output[20] == 0x12 && output[24] == 1 && output[27] == 3
+        let frames = movie_frames(output, [15, 80, 60, 40])?
+        for frame in frames { assert frame.w == 2 && frame.h == 4 }
+        assert frames[0].pixels[0..4].to_vec() == [255u8, 0, 0, 255]
+        assert frames[1].pixels[0..4].to_vec() == [127u8, 0, 128, 255]
+        assert frames[2].pixels[3] == 0
+        assert frames[2].pixels[16..20].to_vec() == [0u8, 255, 0, 255]
+        assert frames[3].pixels[19] == 0
+    }
+}
+
+test "animation rejects corrupt later frames, invalid offsets, frame count and output overflow" {
+    let movie = test_movie()
+    test_frame(mut movie, 0, [40, 20, 10, 255], 35, 0)?
+    let single = resize_animation(movie.view_of(), 512, 1)?
+    assert movie_frames(single, [35])?.len() == 1
+    assert (try resize_animation(movie.view_of(), 128, 1, 32)) is .Err(_)
+    let second = movie.len()
+    test_frame(mut movie, 1, [0, 120, 60, 255], 35, 0)?
+    let invalid = movie.view_of().to_vec()
+    invalid[second + 8] = 2
+    assert (try resize_animation(invalid, 128, 1)) is .Err(_)
+    invalid[second + 8] = 1
+    invalid[second + 32] = 0
+    assert (try resize_animation(invalid, 128, 1)) is .Err(_)
+    for _ in 2..65u64 { test_frame(mut movie, 0, [0, 150, 50, 255], 42, 0)? }
+    assert (try resize_animation(movie.view_of(), 128, 1)) is .Err(_)
+}
