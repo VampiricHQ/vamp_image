@@ -1,36 +1,90 @@
 namespace vamp_image
 
-priv fn sample_png(width: u32, height: u32) -> Vec<u8> fails { image.Error } {
+priv fn sample(width: u32, height: u32, alpha: u8 = 255) -> image.Image {
     let pixels: Vec<u8> = []
     for _ in 0..width.to_u64() * height.to_u64() {
         pixels.push(48)
         pixels.push(64)
         pixels.push(96)
-        pixels.push(255)
+        pixels.push(alpha)
     }
-    image.png_encode(image.Image { w: width, h: height, pixels })?
+    image.Image { w: width, h: height, pixels }
 }
 
-test "thumbnail and preview preserve aspect ratio and never upscale" {
-    let source = sample_png(320, 160)?
+test "PNG compatibility entry and responsive presets preserve aspect ratio and transparency" {
+    let source = image.png_encode(sample(320, 160, 128))?
     let thumb = resize_png(source, "thumbnail")?
-    let preview = resize_png(source, "preview")?
-    let thumb_meta = image.inspect(thumb, .{})?
-    let preview_meta = image.inspect(preview, .{})?
-    assert thumb_meta.w == 128 && thumb_meta.h == 64
-    assert preview_meta.w == 320 && preview_meta.h == 160
-    let narrow = resize_png(sample_png(1, 512)?, "thumbnail")?
+    assert thumb == resize(source, "thumbnail")?
+    let preview = resize(source, "preview")?
+    assert image.inspect(thumb, .{})?.format == .Png
+    let reduced = image.decode(thumb, .{})?
+    assert reduced.w == 128 && reduced.h == 64 && reduced.pixels[3] == 128
+    let original = image.decode(preview, .{})?
+    assert original.w == 320 && original.h == 160
+    let narrow = resize_png(image.png_encode(sample(1, 512))?, "thumbnail")?
     let shape = image.inspect(narrow, .{})?
     assert shape.w == 1 && shape.h == 128
 }
 
-test "unknown presets, truncated images, oversized input and excessive pixel counts are denied" {
-    let image_data = sample_png(3, 2)?
-    assert (try resize_png(image_data, "../other")) is .Err(_)
-    assert (try resize_png([1, 2, 3], "thumbnail")) is .Err(_)
-    assert (try resize_png(image_data[0..24], "thumbnail")) is .Err(_)
+test "JPEG uploads produce JPEG thumbnails and previews without upscaling" {
+    let source = image.jpeg_encode_420(sample(320, 640), 90)?
+    for preset in ["thumbnail", "preview"] {
+        let output = resize(source, preset)?
+        assert image.inspect(output, .{})?.format == .Jpeg
+        let decoded = image.decode(output, .{})?
+        let side = if preset == "thumbnail" { 128u32 } else { 512u32 }
+        assert decoded.w == side / 2 && decoded.h == side
+    }
+    let tiny = image.jpeg_encode(sample(6, 5), 90)?
+    let decoded = image.decode(resize(tiny, "preview")?, .{})?
+    assert decoded.w == 6 && decoded.h == 5
+    assert (try resize_png(tiny, "preview")) is .Err(_)
+    assert (try resize(source[0..source.len() - 2], "preview")) is .Err(_)
+}
+
+test "WebP uploads yield decodable WebP variants with alpha" {
+    let source = image.webp_encode(sample(288, 144, 128))?
+    let thumb = resize(source, "thumbnail")?
+    let preview = resize(source, "preview")?
+    assert image.inspect(thumb, .{})?.format == .Webp
+    assert image.inspect(preview, .{})?.format == .Webp
+    let decoded = image.decode(thumb, .{})?
+    assert decoded.w == 128 && decoded.h == 64 && decoded.pixels[3] == 128
+    let original = image.decode(preview, .{})?
+    assert original.w == 288 && original.h == 144 && original.pixels[3] == 128
+    assert (try resize_png(source, "preview")) is .Err(_)
+    assert (try resize(source[0..source.len() - 1], "thumbnail")) is .Err(_)
+}
+
+test "unknown presets, unsupported images, malformed data and excessive input are denied" {
+    let image_data = image.png_encode(sample(3, 2))?
+    assert (try resize(image_data, "../other")) is .Err(_)
+    assert (try resize([1, 2, 3], "thumbnail")) is .Err(_)
+    assert (try resize(image.bmp_encode(sample(3, 2))?, "thumbnail")) is .Err(_)
+    assert (try resize(image_data[0..24], "thumbnail")) is .Err(_)
     let oversized = std.text.repeat("x", 4_194_305)
-    assert (try resize_png(oversized, "preview")) is .Err(_)
-    let dense = sample_png(1025, 1024)?
-    assert (try resize_png(dense, "thumbnail")) is .Err(_)
+    assert (try resize(oversized, "preview")) is .Err(_)
+    let dense = image.png_encode(sample(1025, 1024))?
+    assert (try resize(dense, "thumbnail")) is .Err(_)
+}
+
+test "animated WebP cannot be silently reduced to its first frame" {
+    let still = image.webp_encode(sample(1, 1))?
+    let file = std.bytes.Writer.new()
+    file.push_bytes(b"RIFF")
+    file.push_u32_le(0)
+    file.push_bytes(b"WEBPVP8X")
+    file.push_u32_le(10)
+    file.push_u32_le(2) // animation flag
+    file.push_bytes(b"\0\0\0\0\0\0ANIM") // 1 x 1 canvas
+    file.push_u32_le(6)
+    file.push_bytes(b"\0\0\0\0\0\0ANMF")
+    file.push_u32_le(16 + (still.len() - 12).to_u32())
+    for _ in 0..4u64 { file.push_u32_le(0) }
+    file.push_bytes(still[12..still.len()])
+    let size = file.len() - 8
+    file.put_u32_le(4, size.to_u32())
+    let animation = file.into_vec()
+    assert image.inspect(animation, .{})?.format == .Webp
+    assert (try resize(animation, "preview")) is .Err(.Unsupported)
 }

@@ -51,7 +51,7 @@ Run `vamp build` and inspect `dist/index.html`. The fallback keeps the original 
 
 ## Server actions and private storage
 
-Use Web and CLI 0.0.6 with Blood 0.0.24. For an existing install update the vendored Web runtime first and merge the new starter from a fresh application, preserving your customizations. In a new HTML server app named portraits run
+Use Web and CLI 0.0.7 with Blood 0.0.24. For an existing install update the vendored Web runtime first and merge the new starter from a fresh application, preserving your customizations. In a new HTML server app named portraits run
 
 ```sh
 vamp add image
@@ -72,9 +72,15 @@ let id = save_image(avatar, owner, upload, now)?
 
 Use `many: true` for a gallery. The default rejects a second different file in the same slot. Detach the old blob explicitly for replacement. The owner is the framework's positive attachment owner ID, checked by the download policy. Do not substitute an arbitrary submitted record ID. For a new record call `vamp_server.stage_blob` before the transaction and `vamp_server.attach_image(tx, blob, owner, field.slot, field.many, mut changes)?` inside the record transaction. Dispatch changes after commit and run normal staged blob reclamation for abandoned uploads.
 
-Configure the private storage and download policy in the generated app. Supply `vamp_server.VariantAccess.Native(".")` for save and read operations. The Linux job process needs the same private storage, the worker executable, a private storage directory and /usr/bin/prlimit. Private uploads support PNG up to 4 MiB and 1,048,576 pixels. The worker uses Blood's image package to produce 128 and 512 px longest-edge PNGs. A malformed file may fail decoding asynchronously. Wait for ready variants before using `vamp_image.attachment(id, width, height, alt, sizes)` with the verified source dimensions. The generated routes deny downloads until application identity and access policies are configured.
+Use the same private storage and download policy for JPEG (`image/jpeg`), PNG (`image/png`) and still WebP (`image/webp`). The server checks the container against the declared MIME type before storage. A filename extension alone is insufficient. Supply `vamp_server.VariantAccess.Native(".")` for save and read operations. The Linux jobs process needs the same storage, the worker binary, a private storage directory and /usr/bin/prlimit.
 
-For S3, run `vamp add s3` and bind the generated S3Storage provider instead of local disk for uploads, downloads, workers and purge. Keep credentials server-side. The [offline integration test](examples/server_images.blood.in) runs in portraits with both generators, the compiled worker and a real 840 by 420 PNG at tmp/test.png. Copy it into test/server_images.blood and run `blood test --engine native test/server_images.blood`. It checks each uploaded body through the HTTP stub.
+The worker uses Blood's image package and accepts up to 4 MiB of input and 1,048,576 decoded pixels. It re-encodes each size in the source format, with quality 82 for JPEG and lossless WebP encoding for WebP. PNG and WebP keep transparency. The thumbnail and preview have longest edges of at most 128 and 512 pixels. Private transformations use encoded pixel dimensions and do not apply EXIF orientation. Normalize rotated camera images before upload. Malformed pixel streams can fail asynchronously. Wait for both variants before calling `vamp_image.attachment(id, width, height, alt, sizes)` with the dimensions from `vamp_web.image_header`. Downloads stay disabled until application identity and access policies are configured.
+
+Run `vamp add s3` to use the generated S3Storage provider for uploads, downloads, jobs and purge. Keep credentials server-side. To try the [offline integration test](examples/server_images.blood.in), generate the portraits app above, add S3, compile the worker and put three 840 by 420 stills at `tmp/test.jpg`, `tmp/test.png` and `tmp/test.webp`. Copy the example to `test/server_images.blood` and run `blood test --engine native test/server_images.blood`. The HTTP stub captures each object write without accessing a bucket.
+
+### Upgrading a PNG-only app
+
+Drain pending jobs before switching processor revisions. Upgrade the app's Web and Server packages to 0.0.7 and update the vamp_image dependency to v0.0.4. Merge the editable files with a fresh generated app. In particular, use `vamp_web.variant_source` in the save helper, `vamp_image.resize` in the worker and `vamp_web.image_type(bytes)` in the variant response. Rebuild the worker and redeploy it with the server. Old `resize_png` calls remain PNG-only. Existing originals need no migration.
 
 ## Hemocortex and static publications
 

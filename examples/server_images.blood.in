@@ -1,30 +1,42 @@
 namespace portraits
 
-test "action writes original to S3 and jobs transform through bounded worker" {
+test "S3 stores originals and the isolated worker produces format-matched private variants" {
     let endpoint = vamp_s3.Config { endpoint: "https://objects.example", bucket: "journal", signing_region: "us-east-1" }
     let keys = vamp_s3.Credentials { access_key: "EXAMPLEACCESS", secret_key: "examplefictionalnotrealkey" }
-    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
-              sql.sqlite.Memory, vamp_web.Events.Disabled, http.Client.Stub(.{}),
-              S3Storage(endpoint, keys), vamp_server.VariantAccess.Native("."), vamp_server.VariantProcessor.Native(".") } {
-        let _ = sql.migrate(migrations())?
-        let bytes = std.sys.Fs.read("tmp/test.png")?
-        http.ClientStubCtrl.on_bytes(.Put, .Any, 200, [])
-        http.ClientStubCtrl.on_bytes(.Get, .Any, 200, bytes.clone())
-        http.ClientStubCtrl.on_bytes(.Delete, .Any, 204, [])
-        let file = vamp_web.Upload { filename: "photo.png", content_type: "image/png", bytes: bytes.clone() }
-        let id = save_image(.{ slot: "avatar" }, 7, file, job_now())?
-        assert id > 0
-        assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id = 7 AND blob_id = $id".scalar<i64>()? == 1
-        for _ in 0..2u64 {
-            let lease = vamp_server.claim_job("default", job_now())? ?? fail sql.Error.NotFound
-            assert vamp_server.process_variant(lease)? == .Complete
-            assert vamp_server.finish_job(lease, .Complete, job_now())?
+    for (ext, mime) in [("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp")] {
+        provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+                  sql.sqlite.Memory, vamp_web.Events.Disabled, http.Client.Stub(.{}),
+                  S3Storage(endpoint, keys), vamp_server.VariantAccess.Native("."), vamp_server.VariantProcessor.Native(".") } {
+            let _ = sql.migrate(migrations())?
+            let bytes = std.sys.Fs.read("tmp/test.$ext")?
+            http.ClientStubCtrl.on_bytes(.Put, .Any, 200, [])
+            http.ClientStubCtrl.on_bytes(.Get, .Any, 200, bytes.clone())
+            http.ClientStubCtrl.on_bytes(.Delete, .Any, 204, [])
+            let file = vamp_web.Upload { filename: "photo.$ext", content_type: "application/octet-stream", bytes: bytes.clone() }
+            let refused: Option<i64> = try save_image(.{ slot: "avatar" }, 7, file, job_now())
+            assert refused is .None
+            assert http.ClientStubCtrl.request_count() == 0
+            file.content_type = mime.clone()
+            let id = save_image(.{ slot: "avatar" }, 7, file, job_now())?
+            assert id > 0
+            assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id = 7 AND blob_id = $id".scalar<i64>()? == 1
+            for _ in 0..2u64 {
+                let lease = vamp_server.claim_job("default", job_now())? ?? fail sql.Error.NotFound
+                assert vamp_server.process_variant(lease)? == .Complete
+                assert vamp_server.finish_job(lease, .Complete, job_now())?
+            }
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
+            let calls = http.ClientStubCtrl.requests()
+            assert calls.len() == 7 && calls[0].body == .Bytes { data: bytes.clone() }
+            for (index, width) in [(3u64, 128u64), (6u64, 512u64)] {
+                let .Bytes { data } = calls[index].body.clone() else { fail std.NotFound {} }
+                let header = vamp_web.image_header(data) ?? fail std.NotFound {}
+                assert header.content_type == mime && header.width == width && header.height == width / 2
+                let response = render_variant(.Ready(data.clone()))
+                assert response.status == 200 && response.header("Content-Type") == .Some(mime.clone())
+                assert response.header("Cache-Control") == .Some("private, no-store")
+                assert response.header("X-Content-Type-Options") == .Some("nosniff")
+            }
         }
-        assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
-        let calls = http.ClientStubCtrl.requests()
-        assert calls.len() == 7
-        assert calls[0].body == .Bytes { data: bytes.clone() }
-        assert calls[3].body == .Bytes { data: vamp_image.resize_png(bytes, "thumbnail")? }
-        assert calls[6].body == .Bytes { data: vamp_image.resize_png(bytes, "preview")? }
     }
 }

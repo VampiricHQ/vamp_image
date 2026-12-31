@@ -1,26 +1,48 @@
 namespace vamp_image
 
-// This package is a separate process. Check the header under the decoder's
-// limits before allocating pixel buffers. Never pass an upload to a shell.
+// Decode only inside the resource-limited worker.
 priv const PIXELS: u64 = 1_048_576
 priv const INPUT: u64 = 4_194_304
 priv const OUTPUT: u64 = 1_100_000
 
+/// Keep existing PNG-only workers from returning unexpected bytes.
 pub fn resize_png(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
+    if bytes.len() < 8 || !std.bytes.eq(bytes[0..8], b"\x89PNG\r\n\x1a\n") { fail .Unsupported }
+    resize(bytes, name)?
+}
+
+/// Decode and re-encode a still image in its original format, even when it already fits.
+pub fn resize(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
     let side: u32 = match name { "thumbnail" => 128, "preview" => 512, _ => fail .Unsupported }
     if bytes.len() > INPUT { fail .Unsupported }
     let caps = image.Caps { max_pixels: PIXELS, max_chunks: 1024 }
     let header = image.inspect(bytes, caps)?
-    if !(header.format is .Png) || header.w == 0 || header.h == 0 { fail .Unsupported }
+    match header.format {
+        .Png => {},
+        .Jpeg => {
+            if bytes[bytes.len() - 2] != 0xff || bytes[bytes.len() - 1] != 0xd9 { fail .Malformed }
+        },
+        .Webp => {
+            if std.bytes.load_u32_le(bytes, 4).to_u64() != bytes.len() - 8 { fail .Malformed }
+            // The decoder would silently return the first frame of animated VP8X.
+            if std.bytes.eq(bytes[12..16], b"VP8X") && (bytes[20] & 2) != 0 { fail .Unsupported }
+        },
+        _ => fail .Unsupported,
+    }
     let source = image.decode(bytes, caps)?
     let largest = if source.w > source.h { source.w } else { source.h }
-    let output = if largest <= side { image.png_encode(source)? }
+    let pixels = if largest <= side { move source }
     else {
         // PIXELS * side fits in u32, including for a 1-pixel-wide source.
         let w = source.w * side / largest
         let h = source.h * side / largest
-        let resized = image.resize_with_cap(source, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, PIXELS)?
-        image.png_encode(resized)?
+        image.resize_with_cap(source, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, PIXELS)?
+    }
+    let output = match header.format {
+        .Png => image.png_encode(pixels)?,
+        .Jpeg => image.jpeg_encode(pixels, 82)?,
+        .Webp => image.webp_encode(pixels)?,
+        _ => fail .Unsupported,
     }
     if output.len() > OUTPUT { fail .Unsupported }
     output
