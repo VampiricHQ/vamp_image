@@ -48,3 +48,36 @@ let illustration = extension_image(assets, "coast.jpg", page.caption, "100vw", t
 ```
 
 Run `vamp build` and inspect `dist/index.html`. The fallback keeps the original illustration when the manifest lacks the photo. For the server route, forward `config.assets.manifest` as the third argument in the site handler as well.
+
+## Server actions and private storage
+
+Use Web and CLI 0.0.6 with Blood 0.0.24. For an existing install update the vendored Web runtime first and merge the new starter from a fresh application, preserving your customizations. In a new HTML server app named portraits run
+
+```sh
+vamp add image
+vamp generate storage
+vamp generate variants
+vamp db migrate
+mkdir -p tmp/bin storage
+blood build portraits.worker.main -o tmp/bin/vamp-variants
+vamp jobs work
+```
+
+After checking write permission, use a trusted record ID and a field declared in application code. The editable starter supplies save_image.
+
+```blood
+let avatar = vamp_image.Field { slot: "avatar" }
+let id = save_image(avatar, owner, upload, now)?
+```
+
+Use `many: true` for a gallery. The default rejects a second different file in the same slot. Detach the old blob explicitly for replacement. The owner is the framework's positive attachment owner ID, checked by the download policy. Do not substitute an arbitrary submitted record ID. For a new record call `vamp_server.stage_blob` before the transaction and `vamp_server.attach_image(tx, blob, owner, field.slot, field.many, mut changes)?` inside the record transaction. Dispatch changes after commit and run normal staged blob reclamation for abandoned uploads.
+
+Configure the private storage and download policy in the generated app. Supply `vamp_server.VariantAccess.Native(".")` for save and read operations. The Linux job process needs the same private storage, the worker executable, a private storage directory and /usr/bin/prlimit. Private uploads support PNG up to 4 MiB and 1,048,576 pixels. The worker uses Blood's image package to produce 128 and 512 px longest-edge PNGs. A malformed file may fail decoding asynchronously. Wait for ready variants before using `vamp_image.attachment(id, width, height, alt, sizes)` with the verified source dimensions. The generated routes deny downloads until application identity and access policies are configured.
+
+For S3, run `vamp add s3` and bind the generated S3Storage provider instead of local disk for uploads, downloads, workers and purge. Keep credentials server-side. The [offline integration test](examples/server_images.blood.in) runs in portraits with both generators, the compiled worker and a real 840 by 420 PNG at tmp/test.png. Copy it into test/server_images.blood and run `blood test --engine native test/server_images.blood`. It checks each uploaded body through the HTTP stub.
+
+## Hemocortex and static publications
+
+Install the extension on a generated Studio publication. Assign a Studio asset to posts.cover_id or post_images.asset_id with the corresponding post_id, alt text and position. Run vamp build. The CLI processes the digest-named media exported by the publication, including feed builds. The generated article uses a high-priority cover and lazy gallery candidates. Original public media remains available as the fallback, including its metadata. Review files before publishing. Draft-only media is excluded by the publication query. This is independent of the always-public app/images folder.
+
+The [record fixture](examples/publication_images.blood.in) targets a disposable seeded journalpics app. Supply tmp/cover.png, tmp/portrait.png and tmp/draft.png under the Studio 512 KiB limit. Run it once as a native test before building the site.
