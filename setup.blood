@@ -1,0 +1,22 @@
+namespace vamp_image.setup
+
+pub const SUMMARY: str = "Create app/images, tmp/bin and storage."
+
+// Check each parent before its children and reject conflicts before writing.
+pub fn run() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let missing: Vec<str> = []
+    for path in ["app", "app/images", "tmp", "tmp/bin", "storage"] {
+        match (try std.sys.Fs.lstat(path)) {
+            .Ok(info) => {
+                if info.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: path.clone() } }
+            },
+            .Err(error) => {
+                if error.kind != .NotFound { fail error }
+                missing.push(path.clone())
+            },
+        }
+    }
+    for path in missing {
+        std.sys.Fs.create_dir_mode(path, 448)?
+    }
+}

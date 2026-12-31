@@ -1,0 +1,39 @@
+namespace vamp_image.setup
+
+test "setup creates the expected directories and preserves existing files on rerun" {
+    provide { std.sys.MemFs } {
+        run()?
+        for path in ["app/images", "tmp/bin", "storage"] {
+            assert std.sys.Fs.lstat(path)?.kind == .Dir
+        }
+        std.sys.write_text("app/images/cover.jpg", "original")?
+        std.sys.write_text("storage/record", "private")?
+        run()?
+        assert std.sys.Fs.read_text("app/images/cover.jpg")? == "original"
+        assert std.sys.Fs.read_text("storage/record")? == "private"
+    }
+}
+
+test "a conflicting file blocks setup before it creates any directories" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("storage", "keep")?
+        assert (try run()) is .Err(std.sys.IoError { kind: .NotDir, .. })
+        assert std.sys.Fs.read_text("storage")? == "keep"
+        assert !std.sys.Fs.exists("app")? && !std.sys.Fs.exists("tmp")?
+    }
+}
+
+test "setup refuses linked parents and dangling links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "tmp")?
+        assert (try run()) is .Err(std.sys.IoError { kind: .NotDir, .. })
+        assert !std.sys.Fs.exists("/outside/bin")?
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.Fs.symlink("/missing", "app/images")?
+        assert (try run()) is .Err(std.sys.IoError { kind: .NotDir, .. })
+        assert !std.sys.Fs.exists("storage")?
+    }
+}

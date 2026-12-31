@@ -6,11 +6,15 @@ Read the [usage guide](GUIDE.md) for a public photo, a responsive page and priva
 
 ## Install
 
-Use [Vamp CLI 0.0.11](https://github.com/VampiricHQ/cli/releases/tag/v0.0.11) with Web 0.0.11. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
+With Vamp CLI 0.0.14 or later, press Enter at the `[Y/n]` prompt after `vamp add image`. The CLI runs its reviewed copy of [setup.blood](setup.blood) from the app root. It creates `app/images/` for public sources, `tmp/bin/` for the worker and `storage/` for private data. New directories use owner-only permissions. Existing directories and their contents are preserved. Resolve any file or symlink conflicts before retrying with `vamp add image --setup`.
+
+Use `vamp add image --no-setup` to skip setup. JSON, CI and piped commands never prompt. Use `--setup` for unattended installs or run `vamp settings auto-run-setup true` to opt in across projects. Set it to `false` to restore the default. See the [extension setup conventions](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup).
+
+Use [Vamp CLI](https://vampiric.dev/cli/) with its matching Web release and Blood 0.0.24. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
 
 ```sh
 vamp add image
-mkdir -p app/images
+mkdir -p app/images  # Only if setup was skipped or unavailable
 # Place a photo at app/images/coast.jpg
 vamp assets build
 ```
@@ -57,14 +61,14 @@ Run `vamp build` and inspect `dist/index.html`. The fallback keeps the original 
 
 ## Server actions and private storage
 
-Use Web and CLI 0.0.11 with Blood 0.0.24. In a new HTML server app named portraits run
+In a new HTML server app named portraits, run
 
 ```sh
 vamp add image
 vamp generate storage
 vamp generate variants
 vamp db migrate
-mkdir -p tmp/bin storage
+mkdir -p -m 700 tmp/bin storage  # Only if setup was skipped or unavailable
 blood build portraits.worker.main -o tmp/bin/vamp-variants
 vamp jobs work
 ```
