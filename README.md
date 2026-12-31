@@ -31,3 +31,20 @@ All supported files in the folder are public. Use trusted still images with lowe
 Each active logical name has the form `vamp-image/coast.jpg/640-427.webp`. Its file field holds the fingerprinted filename. To use the package without the starter, construct `vamp_image.Image.new("coast.jpg")`, call `image.add(item.logical, item.file)` for each active entry and use `image.render(alt, sizes, priority)`.
 
 Run `blood check`, `blood lint` and `blood test` here. Build integration lives in [Vamp CLI](https://github.com/VampiricHQ/cli).
+
+## Connecting a generated static app
+
+For the pages-in-code starter, add `std.sys.Fs` to the needs of `main` in `config/static.blood`. Read the staged manifest once before the page loop
+
+```blood
+let text = std.sys.Fs.read_text("tmp/vamp-static/site/assets/manifest.json") ?? return 1
+let assets = vamp_web.read_asset_manifest(text) ?? return 1
+```
+
+Pass `assets` as the third argument to the existing render_site_page call. In `app/pages/pages.blood`, add `assets: vamp_web.AssetManifest = .{}` as the third parameter of render_site_page. Replace the illustration assignment with
+
+```blood
+let illustration = extension_image(assets, "coast.jpg", page.caption, "100vw", true) ?? headland(page.caption)?
+```
+
+Run `vamp build` and inspect `dist/index.html`. The fallback keeps the original illustration when the manifest lacks the photo. For the server route, forward `config.assets.manifest` as the third argument in the site handler as well.
