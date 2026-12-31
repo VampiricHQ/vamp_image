@@ -18,7 +18,20 @@ test "S3 stores originals and the isolated worker produces format-matched privat
             assert refused is .None
             assert http.ClientStubCtrl.request_count() == 0
             file.content_type = mime.clone()
-            let id = save_image(.{ slot: "avatar" }, 7, file, job_now())?
+            let field = vamp_image.Field { slot: "cover" }
+            let post = vamp_web.ImageRecord { owner: 7, kind: "Post", id: 42 }
+            let _ = sql"CREATE TABLE posts(id INTEGER PRIMARY KEY, owner_id BIGINT NOT NULL)".exec()?
+            let staged = stage_images(field, .{ files: [file] }, job_now())?
+            let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+                let pending = vamp_web.PendingChanges {}
+                let _ = tx.exec(sql"INSERT INTO posts (id, owner_id) VALUES (${post.id}, ${post.owner})")?
+                let _ = save_record_images(tx, post, field, staged, mut pending)?
+                pending
+            })?
+            changes.dispatch()
+            let linked = vamp_server.record_images(image_binding(post, field))?
+            assert linked.len() == 1 && !linked[0].ready()?
+            let id = linked[0].blob_id
             assert id > 0
             assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id = 7 AND blob_id = $id".scalar<i64>()? == 1
             for _ in 0..2u64 {
@@ -30,6 +43,9 @@ test "S3 stores originals and the isolated worker produces format-matched privat
             let calls = http.ClientStubCtrl.requests()
             assert calls.len() == 7 && calls[0].body == .Bytes { data: bytes.clone() }
             let tag = attachment_image(id, bytes, "Sample") ?? fail std.NotFound {}
+            let saved = record_image(linked[0], "Sample")? ?? fail std.NotFound {}
+            assert saved.as_str() == tag.as_str()
+            assert http.ClientStubCtrl.request_count() == 7
             for (index, edge) in [(3u64, 128u64), (6u64, 512u64)] {
                 let .Bytes { data } = calls[index].body.clone() else { fail std.NotFound {} }
                 let header = vamp_web.image_header(data) ?? fail std.NotFound {}

@@ -4,7 +4,7 @@ Responsive local images for Vampiric Web, using Blood 0.0.24. The CLI handles co
 
 ## Install
 
-Use [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10) with Web 0.0.10. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
+Use [Vamp CLI 0.0.11](https://github.com/VampiricHQ/cli/releases/tag/v0.0.11) with Web 0.0.11. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
 
 ```sh
 vamp add image
@@ -55,7 +55,7 @@ Run `vamp build` and inspect `dist/index.html`. The fallback keeps the original 
 
 ## Server actions and private storage
 
-Use Web and CLI 0.0.10 with Blood 0.0.24. In a new HTML server app named portraits run
+Use Web and CLI 0.0.11 with Blood 0.0.24. In a new HTML server app named portraits run
 
 ```sh
 vamp add image
@@ -67,7 +67,44 @@ blood build portraits.worker.main -o tmp/bin/vamp-variants
 vamp jobs work
 ```
 
-After checking write permission, use a trusted record ID and a field declared in application code. The editable starter supplies save_image.
+### Attach a cover or gallery to a record
+
+The [working form and action](examples/record_images.blood.in) shows a post with a title and cover. Copy it to `test/record_images_tests.blood` in the generated portraits app and run `blood test --engine native test/record_images_tests.blood` after building the worker. The test includes a small WebP, a temporary SQLite database and test-only identity providers. It submits a binary multipart request, exercises both jobs and requests each private size.
+
+Declare one field and reuse it in your view and action. The CLI adds editable helpers in `app/actions/vamp_images.blood`.
+
+```blood
+let cover = vamp_image.Field { slot: "cover" }
+let gallery = vamp_image.Field { slot: "photos", many: true }
+```
+
+1. Add `cover_endpoint()` to your post resource's endpoints and dispatch its `post_cover` action to `update_cover(req)`. Only HTML POST endpoints with a declared `image_field` opt into the larger body limit. Use `cover_form(id, visit.form_token)` in the edit view. For a gallery, use the gallery field with its own endpoint and form. A single named file control can submit up to 16 files totaling 4 MiB, plus 64 KiB for framing and text.
+2. Configure `STORAGE_HOST` from trusted application settings. Provide your shared sessions, identities and access policy to the action and private download handlers. Use `image_request` to check the origin, cookie, CSRF token and write policy. Check the parent ID against the returned owner before storing anything. Never copy an owner or record type from a form.
+3. Provide `std.sys.Random.Live`, `std.sys.SystemFs`, `vamp_server.VariantAccess.Native(STORAGE_ROOT)` and `vamp_server.BlobStorage.Disk(STORAGE_ROOT)` for disk uploads. You can supply `S3Storage` as the blob provider instead. Use the same storage for the worker and downloads.
+4. Call `stage_images` before the parent write. Inside `sql.tx_write`, insert or update the record, check ownership again and pass its actual ID to `save_record_images`. Use the ID returned by the insert for new records. The record change, links, both resize jobs and any purge request commit together. Dispatch pending changes after commit. A failed write keeps the previous cover. Schedule `vamp_server.reclaim_blobs` with a grace period longer than an upload to reclaim abandoned staging objects.
+
+Render an authorized post's images without fetching the original bytes.
+
+```blood
+let post = vamp_web.ImageRecord { kind: "Post", id, owner }
+for item in vamp_server.record_images(image_binding(post, cover))? {
+    let tag = record_image(item, "Lake at sunrise", "(min-width: 900px) 50vw, 100vw")?
+        ?? vamp_web.variant_placeholder()?
+    // Insert tag in your typed HTML view.
+}
+```
+
+Each record has independent slots even when the owner is the same. Selecting a new cover replaces the old one. A gallery appends in upload order. An empty control leaves the existing selection alone. Use `vamp_server.remove_record_image(tx, binding, blob_id, mut changes)` for one link or `vamp_server.remove_record_images(tx, post, mut changes)` in the parent delete transaction. Removing the final reference queues a purge. Deleting a parent directly with SQL requires that same cleanup call.
+
+### Upgrading an existing variants installation
+
+With CLI 0.0.11, run `vamp web update --offline --dry-run`, then `vamp web update --offline`. For apps already using vamp_image 0.0.7, rerun `vamp add image` to add the action helpers. The runtime updater leaves application templates alone. Review the [0.0.10 route changes](examples/upgrade-0.0.10.patch) for `config/controllers.blood`, `config/routes.blood` and `main.blood`. From an unmodified 0.0.10 app, check the downloaded patch with `git apply --check upgrade-0.0.10.patch` and apply it with `git apply upgrade-0.0.10.patch`. Merge the changes manually if you have customized these files.
+
+If your existing variants migration predates `vamp_record_images`, run `vamp generate migration CreateRecordImages`. Set the new migration's `up` expression to `vamp_web.record_image_schema()` for each generated database dialect. Leave applied migration files unchanged. Run `vamp db migrate` and rebuild the worker. Existing owner-only attachments keep their old links. The framework cannot infer a parent record from an owner ID.
+
+### Owner-level uploads
+
+For an owner-level field, the page starter still supplies `save_image`. Check write permission first.
 
 ```blood
 let avatar = vamp_image.Field { slot: "avatar" }
@@ -84,11 +121,11 @@ The worker accepts up to 4 MiB of input and 1,048,576 canvas pixels. It re-encod
 
 The worker applies all eight JPEG, PNG and WebP EXIF orientations to the pixels and removes the tag. It leaves the original untouched. Missing or invalid orientation defaults to upright. After both variants are ready, call `attachment_image(id, original, alt, sizes)` with the authorized original bytes. For a gallery, store the encoded dimensions from `vamp_web.image_header` and the result of `vamp_image.orientation(original)` with the record. Pass those values to `vamp_image.attachment(id, width, height, alt, sizes, direction)` to render accurate display widths without reading the original again. Downloads stay disabled until application identity and access policies are configured.
 
-Run `vamp add s3` to use the generated S3Storage provider for uploads, downloads, jobs and purge. Keep credentials server-side. To try the [offline integration test](examples/server_images.blood.in), generate the portraits app above, add S3, compile the worker and put three upright 840 by 420 stills at `tmp/test.jpg`, `tmp/test.png` and `tmp/test.webp`. Add an 840 by 420 photo with EXIF orientation 6 as `tmp/rotated.jpg`, a three-frame 480 by 240 animation as `tmp/moving.webp` and a portrait AVIF as `tmp/photo.avif` (create it with `avifenc -j 1 tmp/rotated.jpg tmp/photo.avif`). Copy the example to `test/server_images.blood` and run `blood test --engine native test/server_images.blood`. The HTTP stub captures each object write without accessing a bucket.
+Run `vamp add s3` to use the generated S3Storage provider for uploads, downloads, jobs and purge. Keep credentials server-side. To try the [offline integration test](examples/server_images.blood.in), generate the portraits app above, add S3, compile the worker and put three upright 840 by 420 stills at `tmp/test.jpg`, `tmp/test.png` and `tmp/test.webp`. Add an 840 by 420 photo with EXIF orientation 6 as `tmp/rotated.jpg`, a three-frame 480 by 240 animation as `tmp/moving.webp` and a portrait AVIF as `tmp/photo.avif` (create it with `avifenc -j 1 tmp/rotated.jpg tmp/photo.avif`). Copy the example to `test/server_images.blood` and run `blood test --engine native test/server_images.blood`. The test inserts a post, assigns its cover, processes both sizes and renders from the stored dimensions without extra object reads. The HTTP stub captures each object write without accessing a bucket.
 
 ### Upgrading a PNG-only app
 
-For any previous processor, drain pending jobs first. Review `vamp web update --dry-run`, then run `vamp web update` to upgrade Web and Server to 0.0.10. Pin `vamp_image` to `v0.0.7`, add `caps: [.Fs, .Process]` to its `Dep` declaration and run `blood pkg lock`. Merge the editable starter with a fresh generated app. Use `vamp_web.variant_source` in the save helper, `vamp_image.resize_for_worker` with `std.sys.Process` in the worker and `vamp_web.image_type(bytes)` in the variant response. Rebuild the worker and redeploy it with the server. The pure `resize` API still supports JPEG, PNG and WebP without external tools. The legacy `resize_png` function accepts only PNG. Processor version 3 remains unchanged for existing formats. Existing originals need no migration.
+For any previous processor, drain pending jobs first. Review `vamp web update --dry-run`, then run `vamp web update` to upgrade Web and Server to 0.0.11. Pin `vamp_image` to `v0.0.7`, add `caps: [.Fs, .Process]` to its `Dep` declaration and run `blood pkg lock`. Merge the editable starter with a fresh generated app. Use `vamp_web.variant_source` in the save helper, `vamp_image.resize_for_worker` with `std.sys.Process` in the worker and `vamp_web.image_type(bytes)` in the variant response. Rebuild the worker and redeploy it with the server. The pure `resize` API still supports JPEG, PNG and WebP without external tools. The legacy `resize_png` function accepts only PNG. Processor version 3 remains unchanged for existing formats. Existing originals need no migration.
 
 ## Hemocortex and static publications
 

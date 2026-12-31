@@ -1,0 +1,150 @@
+namespace portraits
+
+// Application code. Use the same field in the route, view and action.
+priv fn cover_field() -> vamp_image.Field { vamp_image.Field { slot: "cover" } }
+
+priv fn cover_endpoint() -> Endpoint {
+    Endpoint { method: .Post, pattern: "/posts/{id}/cover", name: "post_cover",
+        handler: "update_cover", image_field: cover_field().slot }
+}
+
+priv fn cover_form(id: i64, token: str) -> html.Html fails { html.Error } {
+    let path = html.Url.parse_local("/posts/$id/cover")?
+    let control = image_file(cover_field())?
+    html.strict"""
+        <form method="post" action="$path" enctype="multipart/form-data">
+          <input type="hidden" name="token" value="$token">
+          <label for="title">Title</label>
+          <input id="title" name="title" required>
+          <label for="cover">Cover image</label>
+          $control
+          <button type="submit">Save post</button>
+        </form>
+        """?
+}
+
+priv fn update_cover(req: http.Request) -> http.Response
+    needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy,
+            vamp_server.BlobStorage, vamp_server.VariantAccess, vamp_web.Events } {
+    let field = cover_field()
+    let (owner, form) = image_request(req, STORAGE_HOST, field) ?? return http.Response.status(403)
+    let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+    let title = form.field("title") ?? return http.Response.status(422)
+    if title.trim().is_empty() || title.len() > 150 { return http.Response.status(422) }
+    let visible = sql"SELECT COUNT(*) FROM posts WHERE id = $id AND owner_id = $owner".scalar<i64>()
+        ?? return http.Response.status(503)
+    if visible != 1 { return http.Response.status(404) }
+    let row = vamp_web.ImageRecord { owner, kind: "Post", id }
+    if !field.many && form.files.len() > 1 { return http.Response.status(422) }
+    let staged = stage_images(field, form, job_now()) ?? return http.Response.status(503)
+    let pending = write_post(row, title, staged) ?? return http.Response.status(503)
+    pending.dispatch()
+    http.Response.status(204)
+}
+
+priv fn write_post(row: vamp_web.ImageRecord, title: str, staged: [vamp_server.StagedImage])
+    -> vamp_web.PendingChanges needs { sql.Db, vamp_server.VariantAccess }
+    fails { sql.Error, vamp_web.JobIssue, vamp_web.StorageIssue } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let changes = vamp_web.PendingChanges {}
+        if tx.exec(sql"UPDATE posts SET title = $title WHERE id = ${row.id} AND owner_id = ${row.owner}")? != 1 {
+            fail sql.Error.NotFound
+        }
+        let _ = save_record_images(tx, row, cover_field(), staged, mut changes)?
+        changes
+    })?
+}
+
+// Test-only providers. Use your application's shared session and policy services in production.
+priv layer ExampleClock: vamp_web.SessionClock {
+    fn now_ms() -> u64 { 1000 }
+}
+
+priv layer ExampleTokens: vamp_web.SessionTokens {
+    let sequence: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let next = sequence.fetch_add(1, .AcqRel)
+        "test_only_000000000000000000000000000000_$next"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer ExampleIdentity: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 }
+    ..
+}
+
+priv layer ExamplePolicy: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, access: vamp_web.Access) -> bool {
+        actor == owner && (access == .Write || access == .Download)
+    }
+}
+
+priv layer CoverApp: http.App needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.Sessions,
+    vamp_web.Identities, vamp_web.AccessPolicy, vamp_server.BlobStorage, vamp_server.VariantAccess, vamp_web.Events } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        let route = cover_endpoint()
+        let table = app_routes(false)
+        table.routes.push(Route { method: route.method, image_field: route.image_field.clone(),
+            info: .{ method: "POST", output: route.output.clone(), name: route.name.clone(), handler: route.handler.clone(),
+                     pattern: route.pattern.clone(), origin: "config/routes.blood" } })
+        register_routes(mut router, table)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.method() == .Post { return update_cover(req) }
+        private_variant(req)
+    }
+}
+
+priv fn send_cover(id: i64, cookie: str, token: str, bytes: [u8]) -> u16 needs { http.App } {
+    let body = std.bytes.Writer.new()
+    body.push_bytes("--Island\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n$token\r\n")
+    body.push_bytes(b"--Island\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMorning\r\n")
+    body.push_bytes(b"--Island\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"lake.webp\"\r\nContent-Type: image/webp\r\n\r\n")
+    body.push_bytes(bytes)
+    body.push_bytes(b"\r\n--Island--\r\n")
+    let request = http.TestReq.post("/posts/$id/cover").host(STORAGE_HOST)
+        .header("Origin", "https://$STORAGE_HOST").header("Cookie", cookie)
+        .header("Content-Type", "multipart/form-data; boundary=Island").body_bytes(body.into_vec())
+    http.call_req(request).status
+}
+
+test "an authorized multipart action saves a post, runs the worker and serves private sizes" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+              sql.sqlite.Memory, vamp_web.Events.Disabled, vamp_server.BlobStorage.Memory,
+              vamp_server.VariantAccess.Native("."), vamp_server.VariantProcessor.Native("."),
+              ExampleClock, ExampleTokens, vamp_web.Sessions.Memory(.{}), vamp_web.Identities.Disabled,
+              ExampleIdentity, ExamplePolicy, CoverApp } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"CREATE TABLE posts(id INTEGER PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL)".exec()?
+        let _ = sql"INSERT INTO posts VALUES (1,7,'Lake'), (2,7,'Road'), (3,8,'Tree')".exec()?
+        let anonymous = vamp_web.Sessions.create()?
+        let visit = vamp_web.Sessions.rotate(anonymous.handle, .Some(7))?
+        let cookie = "vamp_session=${visit.handle}"
+        let page = cover_form(1, visit.form_token)?
+        assert page.as_str().contains("multipart/form-data") && page.as_str().contains("name=\"cover\"")
+        let bytes = std.enc.hex_decode_vec("524946461a000000574542505650384c0d0000002f0fc00110071011118888fe0700")?
+        assert send_cover(1, cookie, anonymous.form_token, bytes) == 403
+        assert send_cover(3, cookie, visit.form_token, bytes) == 404
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+        assert send_cover(1, cookie, visit.form_token, bytes) == 204
+        assert sql"SELECT title FROM posts WHERE id = 1".scalar<str>()? == "Morning"
+        let post = vamp_web.ImageRecord { owner: 7, kind: "Post", id: 1 }
+        let images = vamp_server.record_images(image_binding(post, cover_field()))?
+        assert images.len() == 1 && record_image(images[0], "Lake")? is .None
+        assert vamp_server.record_images(image_binding(.{ owner: 7, kind: "Post", id: 2 }, cover_field()))?.is_empty()
+        for _ in 0..2u64 {
+            let lease = vamp_server.claim_job("default", job_now())? ?? fail sql.Error.NotFound
+            assert vamp_server.process_variant(lease)? == .Complete
+            assert vamp_server.finish_job(lease, .Complete, job_now())?
+        }
+        let tag = record_image(images[0], "Lake", "50vw")? ?? fail sql.Error.NotFound
+        assert tag.as_str().contains("alt=\"Lake\"")
+        for name in ["thumbnail", "preview"] {
+            let path = "/attachments/${images[0].blob_id}/variants/$name"
+            assert http.call_req(http.TestReq.get(path).host(STORAGE_HOST)).status == 404
+            let reply = http.call_req(http.TestReq.get(path).host(STORAGE_HOST).header("Cookie", cookie))
+            assert reply.status == 200 && vamp_web.image_header(reply.body) is .Some(_)
+        }
+    }
+}
