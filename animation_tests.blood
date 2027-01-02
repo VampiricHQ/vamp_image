@@ -1,8 +1,8 @@
 namespace vamp_image
 
 // 4 x 2 canvas, transparent black background and three loops.
-priv fn test_movie() -> std.bytes.Writer {
-    let w = std.bytes.Writer.new()
+priv fn test_movie() -> Vec<u8> {
+    let w = Vec.new<u8>()
     w.push_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8X")
     w.push_u32_le(10)
     w.push_u32_le(0x12)
@@ -13,17 +13,17 @@ priv fn test_movie() -> std.bytes.Writer {
     w
 }
 
-priv fn test_frame(mut w: std.bytes.Writer, x: u8, color: [u8], delay: u8, flags: u8) fails { image.Error } {
+priv fn test_frame(mut w: Vec<u8>, x: u8, color: [u8], delay: u8, flags: u8) fails { image.Error } {
     let pixels: Vec<u8> = []
     for _ in 0..4u64 { for channel in color { pixels.push(channel) } }
     let still = image.webp_encode(image.Image { w: 2, h: 2, pixels })?
     w.push_bytes(b"ANMF")
     w.push_u32_le(16 + (still.len() - 12).to_u32())
-    w.push_u8(x)
+    w.push(x)
     w.push_bytes(b"\0\0\0\0\0\x01\0\0\x01\0\0")
-    w.push_u8(delay)
+    w.push(delay)
     w.push_u16_le(0)
-    w.push_u8(flags)
+    w.push(flags)
     w.push_bytes(still[12..still.len()])
     let length = w.len() - 8
     w.put_u32_le(4, length.to_u32())
@@ -38,7 +38,7 @@ priv fn movie_frames(data: [u8], delays: [u32]) -> Vec<image.Image> fails { imag
         if !std.bytes.eq(data[at..at + 4], b"ANMF") || duration != delay || data[at + 23] != 2 { fail .Malformed }
         let size = std.bytes.load_u32_le(data, at + 4)
         let end = at + 8 + size.to_u64()
-        let still = std.bytes.Writer.new()
+        let still = Vec.new<u8>()
         still.push_bytes(b"RIFF")
         still.push_u32_le(size - 12)
         still.push_bytes(b"WEBP")
@@ -69,7 +69,7 @@ test "WebP subframes blend and dispose before resizing, preserving durations, al
     assert portrait[0].w == 1 && portrait[0].h == 2
 }
 
-priv fn add_test_frames(mut movie: std.bytes.Writer) fails { image.Error } {
+priv fn add_test_frames(mut movie: Vec<u8>) fails { image.Error } {
     test_frame(mut movie, 0, [255, 0, 0, 255], 15, 2)?
     test_frame(mut movie, 0, [0, 0, 255, 128], 80, 1)?
     test_frame(mut movie, 1, [0, 255, 0, 255], 60, 2)?
@@ -110,7 +110,7 @@ test "server presets bake EXIF into every composited WebP frame exactly once" {
     movie.push_bytes(tiff)
     let size = movie.len() - 8
     movie.put_u32_le(4, size.to_u32())
-    movie.put_u8(20, 0x1a)
+    movie[20] = 0x1a
     for preset in ["thumbnail", "preview"] {
         let output = resize(movie.view_of(), preset)?
         assert animated_webp(output) && orientation(output) == 1

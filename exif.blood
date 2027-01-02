@@ -101,7 +101,7 @@ pub fn orient(source: image.Image, direction: u8) -> image.Image fails { image.E
     let height = source.h.to_u64()
     let w = if direction >= 5 { height } else { width }
     let h = if direction >= 5 { width } else { height }
-    let out = std.bytes.Writer.with_capacity(size)
+    let out = Vec.with_capacity<u8>(size)
     for y in 0..h {
         for x in 0..w {
             let (sx, sy) = match direction {
@@ -116,5 +116,5 @@ pub fn orient(source: image.Image, direction: u8) -> image.Image fails { image.E
             out.push_u32_le(std.bytes.load_u32_le(source.pixels, (sy * width + sx) * 4))
         }
     }
-    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out.into_vec() }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
 }

@@ -70,7 +70,7 @@ test "unknown presets, unsupported images, malformed data and excessive input ar
 
 test "animated WebP cannot be silently reduced to its first frame" {
     let still = image.webp_encode(sample(1, 1))?
-    let file = std.bytes.Writer.new()
+    let file = Vec.new<u8>()
     file.push_bytes(b"RIFF")
     file.push_u32_le(0)
     file.push_bytes(b"WEBPVP8X")
@@ -84,7 +84,7 @@ test "animated WebP cannot be silently reduced to its first frame" {
     file.push_bytes(still[12..still.len()])
     let size = file.len() - 8
     file.put_u32_le(4, size.to_u32())
-    let animation = file.into_vec()
+    let animation = file
     assert image.inspect(animation, .{})?.format == .Webp
     let output = resize(animation, "preview")?
     assert animated_webp(output) && std.bytes.eq(output[44..48], b"ANMF")

@@ -7,9 +7,9 @@ priv fn movie_u24(bytes: [u8], at: u64) -> u32 {
     std.bytes.load_u16_le(bytes, at).to_u32() | (bytes[at + 2].to_u32() << 16)
 }
 
-priv fn write_u24(mut writer: std.bytes.Writer, value: u32) {
+priv fn write_u24(mut writer: Vec<u8>, value: u32) {
     writer.push_u16_le((value & 65535).to_u16())
-    writer.push_u8((value >> 16).to_u8())
+    writer.push((value >> 16).to_u8())
 }
 
 priv fn movie_chunk(bytes: [u8], at: u64, mut budget: u64) -> (str, u64, u64) fails { image.Error } {
@@ -23,7 +23,7 @@ priv fn movie_chunk(bytes: [u8], at: u64, mut budget: u64) -> (str, u64, u64) fa
     (kind, end, padded)
 }
 
-priv fn movie_header(mut out: std.bytes.Writer, w: u32, h: u32, flags: u8) {
+priv fn movie_header(mut out: Vec<u8>, w: u32, h: u32, flags: u8) {
     out.push_bytes(b"RIFF\0\0\0\0WEBPVP8X")
     out.push_u32_le(10)
     out.push_u32_le(flags.to_u32())
@@ -49,7 +49,7 @@ priv fn movie_decode(chunks: [u8], rect: MovieRect, mut budget: u64) -> image.Im
         at = next
     }
     if end == 0 { fail .Malformed }
-    let file = std.bytes.Writer.with_capacity(end + 30)
+    let file = Vec.with_capacity<u8>(end + 30)
     if alpha { movie_header(mut file, rect.w, rect.h, 16) }
     else { file.push_bytes(b"RIFF\0\0\0\0WEBP") }
     file.push_bytes(chunks[0..end])
@@ -101,21 +101,21 @@ priv fn movie_paint(mut canvas: image.Image, rect: MovieRect, frame: image.Image
     }
 }
 
-priv fn movie_frame(mut out: std.bytes.Writer, canvas: image.Image, width: u32, height: u32,
+priv fn movie_frame(mut out: Vec<u8>, canvas: image.Image, width: u32, height: u32,
                     direction: u8, duration: u32, limit: u64) fails { image.Error } {
     let scaled = image.resize_with_cap(canvas, width, height, PIXELS)?
     let displayed = if direction == 1 { move scaled } else { orient(scaled, direction)? }
     let encoded = image.webp_encode(displayed)?
     if out.len() + 24 + encoded.len() - 12 > limit { fail .Unsupported }
     // The Blood encoder writes one VP8L chunk. Bit 28 in the VP8L header marks alpha.
-    if (encoded[24] & 16) != 0 { out.put_u8(20, 0x12) }
+    if (encoded[24] & 16) != 0 { out[20] = 0x12 }
     out.push_bytes(b"ANMF")
     out.push_u32_le((encoded.len() + 4).to_u32())
     out.push_bytes(b"\0\0\0\0\0\0")
     write_u24(mut out, displayed.w - 1)
     write_u24(mut out, displayed.h - 1)
     write_u24(mut out, duration)
-    out.push_u8(2) // Replace the whole canvas. The original disposal is already composited.
+    out.push(2) // Replace the whole canvas. The original disposal is already composited.
     out.push_bytes(encoded[12..encoded.len()])
 }
 
@@ -134,7 +134,7 @@ pub fn resize_animation(bytes: [u8], side: u32, direction: u8, output_limit: u64
     if pixels > PIXELS { fail .PixelLimit { w, h } }
     let canvas = image.Image { w, h, pixels: [] }
     canvas.pixels.resize_u8(pixels * 4, 0)
-    let out = std.bytes.Writer.new()
+    let out = Vec.new<u8>()
     let longest = if w > h { w } else { h }
     let target = if longest > side { side } else { longest }
     let dx = (w.to_u64() * target.to_u64() / longest.to_u64()).to_u32()
@@ -172,5 +172,5 @@ pub fn resize_animation(bytes: [u8], side: u32, direction: u8, output_limit: u64
     if frames == 0 { fail .Malformed }
     let size = out.len() - 8
     out.put_u32_le(4, size.to_u32())
-    out.into_vec()
+    out
 }
