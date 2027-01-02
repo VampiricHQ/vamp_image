@@ -4,7 +4,7 @@ Use `app/images/` for public artwork you ship with the app. For photos people up
 
 ## Add a public image
 
-Use Vamp CLI 0.0.14 with its matching Web runtime and Blood 0.0.24. Install ImageMagick 7 on the build machine. For still AVIF files, also install the libavif tools `avifdec` and `avifenc`.
+Use Vamp CLI 0.0.14 or later with its matching Web runtime and Blood 0.0.30 (`v0.0.8`; pin `v0.0.7` on Blood 0.0.24). Install ImageMagick 7 on the build machine. For still AVIF files, also install the libavif tools `avifdec` and `avifenc`.
 
 From the root of an HTML app, run these commands. Press Enter at the setup prompt to create `app/images/`, `tmp/bin/` and private `storage/`. The `posts/` subfolder is specific to this example.
 

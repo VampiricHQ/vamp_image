@@ -1,6 +1,6 @@
 # Vampiric Image
 
-Responsive local images for Vampiric Web, using Blood 0.0.24. The CLI handles conversion at build time. Rendering typed HTML and the pure resize API need no filesystem or process access. The generated Linux worker uses filesystem and process grants for AVIF.
+Responsive local images for Vampiric Web, using Blood 0.0.30. The CLI handles conversion at build time. Rendering typed HTML and the pure resize API need no filesystem or process access. The generated Linux worker uses filesystem and process grants for AVIF.
 
 Read the [usage guide](GUIDE.md) for a public photo, a responsive page and private uploads attached to records.
 
@@ -10,7 +10,7 @@ With Vamp CLI 0.0.14 or later, press Enter at the `[Y/n]` prompt after `vamp add
 
 Use `vamp add image --no-setup` to skip setup. JSON, CI and piped commands never prompt. Use `--setup` for unattended installs or run `vamp settings auto-run-setup true` to opt in across projects. Set it to `false` to restore the default. See the [extension setup conventions](https://github.com/VampiricHQ/web/blob/main/CONTRIBUTING.md#extension-setup).
 
-Use [Vamp CLI](https://vampiric.dev/cli/) with its matching Web release and Blood 0.0.24. Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
+Use [Vamp CLI](https://vampiric.dev/cli/) with its matching Web release and Blood 0.0.30 (`v0.0.8`; pin `v0.0.7` on Blood 0.0.24 apps). Install ImageMagick 7 on the build host for stills. For AVIF, also install the libavif command-line tools `avifdec` and `avifenc`. From a Web app run
 
 ```sh
 vamp add image

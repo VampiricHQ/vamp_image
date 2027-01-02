@@ -12,7 +12,7 @@ test "AVIF worker refuses sequences, truncated boxes, other brands and movie tra
     input[11] = 's'
     assert !still_avif(input)
     input[11] = 'f'
-    let movie = std.bytes.Writer.new()
+    let movie = Vec.new<u8>()
     movie.push_bytes(input)
     movie.push_bytes(b"\0\0\0\x08moov")
     assert !still_avif(movie.view_of())

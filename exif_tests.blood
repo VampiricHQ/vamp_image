@@ -35,13 +35,13 @@ test "EXIF maps all eight orientations including transposed mirrors" {
 }
 
 priv fn exif_jpeg(tiff: [u8]) -> Vec<u8> {
-    let encoded = std.bytes.Writer.new()
+    let encoded = Vec.new<u8>()
     // First APP1 carries unrelated bytes. Only the next APP1 is EXIF.
     encoded.push_bytes(b"\xff\xd8\xff\xe1\0\x05xmp\xff\xe1")
     encoded.push_u16_be((tiff.len() + 8).to_u16())
     encoded.push_bytes(b"Exif\0\0")
     encoded.push_bytes(tiff)
-    encoded.into_vec()
+    encoded
 }
 
 test "read main TIFF directory in both byte orders and ignore malformed metadata" {
@@ -62,7 +62,7 @@ test "read main TIFF directory in both byte orders and ignore malformed metadata
 test "WebP EXIF handles padded chunks and both TIFF prefixes" {
     let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000700000000000000")?
     for prefix in [false, true] {
-        let encoded = std.bytes.Writer.new()
+        let encoded = Vec.new<u8>()
         encoded.push_bytes(b"RIFF")
         let size = if prefix { 32u32 } else { 26u32 }
         encoded.push_u32_le(22 + size)
@@ -70,7 +70,7 @@ test "WebP EXIF handles padded chunks and both TIFF prefixes" {
         encoded.push_u32_le(size)
         if prefix { encoded.push_bytes(b"Exif\0\0") }
         encoded.push_bytes(tiff)
-        let data = encoded.into_vec()
+        let data = encoded
         assert orientation(data) == 7
         for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
         data[16] = 0xff
@@ -80,12 +80,12 @@ test "WebP EXIF handles padded chunks and both TIFF prefixes" {
 
 test "PNG eXIf must have matching chunk CRC" {
     let chunk = std.enc.hex_decode_vec("655849664d4d002a00000008000101120003000000010005000000000000")?
-    let encoded = std.bytes.Writer.new()
+    let encoded = Vec.new<u8>()
     encoded.push_bytes(b"\x89PNG\r\n\x1a\n")
     encoded.push_u32_be(26)
     encoded.push_bytes(chunk)
     encoded.push_u32_be(std.hash.crc32(chunk))
-    let data = encoded.into_vec()
+    let data = encoded
     assert orientation(data) == 5
     for n in 0..data.len() { assert orientation(data[0..n]) == 1 }
     data[16] = 0xff
@@ -96,12 +96,12 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
     let source = exif_grid([1, 2, 3, 4, 5, 6], 3, 2)
     let tiff = std.enc.hex_decode_vec("49492a0008000000010012010300010000000600000000000000")?
     let jpg = image.jpeg_encode(source, 90)?
-    let jpeg = std.bytes.Writer.new()
+    let jpeg = Vec.new<u8>()
     jpeg.push_bytes(exif_jpeg(tiff))
     jpeg.push_bytes(jpg[2..jpg.len()])
 
     let png = image.png_encode(source)?
-    let with_png = std.bytes.Writer.new()
+    let with_png = Vec.new<u8>()
     with_png.push_bytes(png[0..33])
     with_png.push_u32_be(tiff.len().to_u32())
     with_png.push_bytes(b"eXIf")
@@ -110,7 +110,7 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
     with_png.push_bytes(png[33..png.len()])
 
     let webp = image.webp_encode(source)?
-    let extended = std.bytes.Writer.new()
+    let extended = Vec.new<u8>()
     extended.push_bytes(b"RIFF")
     extended.push_u32_le((webp.len() - 8 + 18 + 8 + tiff.len()).to_u32())
     extended.push_bytes(b"WEBPVP8X")
@@ -121,7 +121,7 @@ test "resizing applies EXIF once to JPEG PNG and WebP pixels even when they alre
     extended.push_bytes(b"EXIF")
     extended.push_u32_le(tiff.len().to_u32())
     extended.push_bytes(tiff)
-    for bytes in [jpeg.into_vec(), with_png.into_vec(), extended.into_vec()] {
+    for bytes in [jpeg, with_png, extended] {
         assert orientation(bytes) == 6
         let result = resize(bytes, "preview")?
         assert orientation(result) == 1
